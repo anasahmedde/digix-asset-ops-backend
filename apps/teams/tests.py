@@ -1756,13 +1756,14 @@ def test_a_project_keeps_a_history_of_who_did_what_end_to_end():
 
 @pytest.mark.django_db
 def test_a_new_project_cannot_start_in_the_past():
-    """Planned from today. An existing project's old start date still saves
-    when something else on it is edited."""
+    """A project starts the day it is created here; a start date sent is
+    ignored. An existing project's old start date still saves when something
+    else on it is edited."""
     ops = User.objects.create_user(username="past-ops", password="x", role="ops_manager")
     c = _client(ops)
     yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
     r = c.post("/api/teams/projects/", {"name": "Late start", "start_date": yesterday}, format="json")
-    assert r.status_code == 400 and "start_date" in r.data
+    assert r.status_code == 201 and r.data["start_date"] == timezone.localdate().isoformat()
     r = c.post("/api/teams/projects/", {"name": "Late target", "target_date": yesterday}, format="json")
     assert r.status_code == 400 and "target_date" in r.data
 
