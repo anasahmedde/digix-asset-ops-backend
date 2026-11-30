@@ -240,6 +240,12 @@ class Device(TimeStampedModel):
     )
     # Client hierarchy: Project (client order) -> Assets (this record) ->
     # Components. One order can span many assets across locations.
+    # Where the asset is kept before it is installed (e.g. Digix Head Office,
+    # a warehouse). The install site above is where it is going; this is
+    # where it is now, from procurement until the installation.
+    held_at = models.ForeignKey(
+        "sites.Site", on_delete=models.SET_NULL, null=True, blank=True, related_name="held_assets"
+    )
     project = models.ForeignKey(
         "teams.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="devices"
     )

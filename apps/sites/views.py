@@ -880,7 +880,7 @@ class DeviceInstallationViewSet(viewsets.ModelViewSet):
                 device.status = "active"
                 device.save(update_fields=["status", "updated_at"])
 
-        self._tell_the_project(installation, user, f"{installation.device.asset_code} handed over to the client")
+        self._tell_the_project(installation, user, f"{installation.device.asset_code} completed: accepted by the client")
         activity.log(installation, "handed_over", (
             f"Handover recorded - accepted by {installation.handover.accepted_by_name}"
             if getattr(installation, "handover", None) is not None else "Handover recorded"

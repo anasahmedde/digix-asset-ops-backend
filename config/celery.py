@@ -43,6 +43,11 @@ app.conf.beat_schedule = {
         "task": "apps.attendance.tasks.close_forgotten_days",
         "schedule": 3600.0,  # hourly; acts only on days already over
     },
+    # Suite news: approved quotations and Sales sign-offs (apps.quotations.tasks).
+    "sync-suite-jobs": {
+        "task": "apps.quotations.tasks.sync_suite_jobs",
+        "schedule": 600.0,  # every 10 minutes
+    },
     "deactivate-left-employees": {
         "task": "apps.accounts.tasks.deactivate_left_employees",
         "schedule": 86400.0,  # daily
