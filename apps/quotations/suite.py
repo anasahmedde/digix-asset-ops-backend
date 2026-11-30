@@ -137,6 +137,30 @@ def _units(value) -> int:
         return 0
 
 
+def _size(product: dict) -> dict:
+    """An asset's size from a Suite product, as the asset register keeps it.
+
+    A screen comes as "12.60 × 7.87 ft" (an L or U shape as "A 3.00 ft + B
+    2.00 ft × H 2.00 ft": the sides add up to the length). A catalogue display
+    says its diagonal in its name, e.g. "55 inches".
+    """
+    import re
+
+    dims = str(product.get("dimensions") or "")
+    if "×" in dims:
+        across, _, up = dims.partition("×")
+        lengths = [Decimal(x) for x in re.findall(r"\d+(?:\.\d+)?", across)]
+        height = re.search(r"\d+(?:\.\d+)?", up)
+        unit = re.search(r"\b(ft|mm|cm|m|in)\b", up)
+        if lengths and height:
+            return {"dimension_unit": unit.group(1) if unit else "ft",
+                    "length_in": sum(lengths), "width_in": Decimal(height.group())}
+    named = " ".join(str(x or "") for x in (
+        (product.get("catalogueSnapshot") or {}).get("variantName"), product.get("title")))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:\"|inch(?:es)?\b|in\b)", named, re.I)
+    return {"diagonal_inches": Decimal(m.group(1))} if m else {}
+
+
 def _job(row: dict) -> dict:
     """A Suite operations row, as the Quotations page needs it."""
     ex = (row.get("operations") or {}).get("execution") or {}
@@ -151,7 +175,8 @@ def _job(row: dict) -> dict:
         if qty < 1:
             continue
         unit = _money(p.get("rate")) if p.get("custom") else _money(_money(p.get("areaSqft")) * _money(p.get("rate")))
-        lines.append({"title": str(p.get("title") or "Product")[:300], "qty": qty, "unit_price": unit, "asset": True})
+        lines.append({"title": str(p.get("title") or "Product")[:300], "qty": qty, "unit_price": unit, "asset": True,
+                      "size": _size(p)})
     for x in data.get("additionalItems") or []:
         qty = _units(x.get("qty"))
         if not x.get("selected") or qty < 1:
@@ -277,7 +302,7 @@ def create_project(record_id: str, client, user):
                 # One asset per unit, on the project and covering its BOM line;
                 # its route, model and the rest are filled in on the project.
                 for _ in range(item.quantity):
-                    device = Device.objects.create(display_name=item.description[:200], project=project)
+                    device = Device.objects.create(display_name=item.description[:200], project=project, **line["size"])
                     BOMAllocation.objects.create(bom_line=bom, device=device, quantity=1, allocated_by=user)
                     assets.append(device)
         if job["discount"]:
@@ -323,7 +348,7 @@ def push(quotation: Quotation) -> None:
             stage = "execution"
         if stage != "production_go_ahead" and not quotation.suite_acknowledged_at:
             quotation.suite_acknowledged_at = now
-        if stage == "execution" and project.status == Project.Status.COMPLETED:
+        if stage == "execution" and project.status in Project.DONE_STATUSES:
             call("operations:complete", {
                 "id": quotation.suite_record_id,
                 "completionDate": (project.completed_date or timezone.localdate()).isoformat(),
@@ -341,8 +366,8 @@ def push(quotation: Quotation) -> None:
 
 @receiver(post_save, sender="teams.Project")
 def _project_completed(sender, instance, **kwargs):
-    """A completed project sends its Suite job to Sales check."""
-    if instance.status != instance.Status.COMPLETED or not instance.source_quotation_id or not enabled():
+    """A finished project sends its Suite job to Sales check."""
+    if instance.status not in instance.DONE_STATUSES or not instance.source_quotation_id or not enabled():
         return
     quotation = Quotation.objects.filter(
         pk=instance.source_quotation_id, suite_record_id__isnull=False, suite_completed_at__isnull=True,

@@ -17,6 +17,8 @@ class Alert(TimeStampedModel):
         WARRANTY_EXPIRY = "warranty_expiry", "Warranty Expiry"
         INVENTORY_LOW = "inventory_low", "Low Inventory"
         TICKET_OVERDUE = "ticket_overdue", "Ticket Overdue"
+        PROJECT = "project", "Project"
+        INSTALLATION = "installation", "Installation"
         SYSTEM = "system", "System"
 
     title = models.CharField(max_length=300)

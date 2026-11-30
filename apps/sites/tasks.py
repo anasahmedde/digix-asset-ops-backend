@@ -55,6 +55,13 @@ def _fire_stage(installation, policy, now):
         "stage": policy.stage,
     }
 
+    from apps.analytics.models import Alert
+
+    Alert.objects.create(
+        title=title[:300], message=message, severity=Alert.Severity.ERROR,
+        category=Alert.Category.INSTALLATION, device=installation.device, site=installation.site,
+    )
+
     # Assigned installer + escalate-to role + also-notify role + super admins.
     recipients = {user.pk: user for user in _recipients(policy)}
     if installation.installed_by_id:

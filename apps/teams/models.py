@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from common import clock
 from common.models import TimeStampedModel
@@ -12,6 +13,8 @@ class Project(TimeStampedModel):
         ON_TRACK = "on_track", "On Track"
         AT_RISK = "at_risk", "At Risk"
         DELAYED = "delayed", "Delayed"
+        # The work is done; Sales checks it in Suite before it is Completed.
+        SALES_CHECK = "sales_check", "Sales Check for Request Completion"
         COMPLETED = "completed", "Completed"
         ON_HOLD = "on_hold", "On Hold"
 
@@ -34,7 +37,7 @@ class Project(TimeStampedModel):
         PROCUREMENT = "procurement", "Procurement"
         PRODUCTION = "production", "Production"
         INSTALLATION = "installation", "Installation"
-        HANDOVER = "handover", "Handing Over"
+        HANDOVER = "handover", "Completed"
         ON_HOLD = "on_hold", "On Hold"
         LOST = "lost", "Order Lost"
 
@@ -89,7 +92,13 @@ class Project(TimeStampedModel):
     def __str__(self):
         return self.name
 
+    # Work finished: Sales checking it, or signed off.
+    DONE_STATUSES = (Status.SALES_CHECK, Status.COMPLETED)
+
     def save(self, *args, **kwargs):
+        if self._state.adding and not self.start_date:
+            # A project starts the day it is created here.
+            self.start_date = timezone.localdate()
         if not self.project_code:
             from common.codes import generate_code
 
@@ -154,8 +163,8 @@ class Project(TimeStampedModel):
         """
         from django.utils import timezone
 
-        if self.status == self.Status.COMPLETED:
-            return self.Status.COMPLETED
+        if self.status in self.DONE_STATUSES:
+            return self.status
         if self.phase == self.Phase.ON_HOLD:
             return self.Status.ON_HOLD
         if self.phase == self.Phase.LOST:
@@ -197,12 +206,16 @@ class Project(TimeStampedModel):
         # the register has to be able to answer a claim on it.
         if (
             settled == self.MAIN_PHASE_ORDER[-1]
-            and self.status != self.Status.COMPLETED
+            and self.status not in self.DONE_STATUSES
             and progress >= 100
             and not self.assets_awaiting_client_warranty()
         ):
-            self.status = self.Status.COMPLETED
+            # A project from Suite waits for Sales to sign it off there.
+            self.status = self.Status.SALES_CHECK if self.awaits_sales_check() else self.Status.COMPLETED
             changed.append("status")
+            if not self.completed_date:
+                self.completed_date = timezone.localdate()
+                changed.append("completed_date")
         # How it is going is read off its dates, work and blockers every time
         # it is looked at, so editing a date or letting one pass shows at once.
         judged = self.health(progress)
@@ -225,7 +238,24 @@ class Project(TimeStampedModel):
                     activity.log(self, "status", (
                         f"Status: {dict(self.Status.choices).get(old_status, old_status)} → {self.get_status_display()} (from dates and progress)"
                     ))
+                    from apps.analytics.models import Alert
+
+                    severity = {
+                        self.Status.AT_RISK: Alert.Severity.WARNING, self.Status.DELAYED: Alert.Severity.ERROR,
+                        self.Status.SALES_CHECK: Alert.Severity.INFO, self.Status.COMPLETED: Alert.Severity.INFO,
+                    }.get(self.status)
+                    if severity is not None:
+                        Alert.objects.create(
+                            title=f"{self.project_code} is now {self.get_status_display()}",
+                            message=f"{self.name} — was {dict(self.Status.choices).get(old_status, old_status)}.",
+                            severity=severity, category=Alert.Category.PROJECT, site_id=self.site_id,
+                        )
         return settled
+
+    def awaits_sales_check(self):
+        """Made from a Suite job that Sales has not closed yet."""
+        q = self.source_quotation
+        return bool(q and q.suite_record_id and not q.suite_closed_at)
 
     def assets_awaiting_client_warranty(self):
         """Assets the client is holding with no cover recorded against them."""
@@ -247,7 +277,7 @@ class Project(TimeStampedModel):
         if milestones:
             done = sum(1 for m in milestones if m.completed_at)
             return round(done / len(milestones) * 100)
-        if self.status == self.Status.COMPLETED:
+        if self.status in self.DONE_STATUSES:
             return 100
         if self.phase not in self.MAIN_PHASE_ORDER:
             # Off-ramp phases (on hold / lost): keep whatever was stored.

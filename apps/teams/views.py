@@ -279,7 +279,7 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             return Response({
                 "detail": (
                     f"Client Warranty of {term_label(term)} from activation set for every asset"
-                    + (f" — {covered} already handed over now carry it." if covered else ".")
+                    + (f" — {covered} already completed now carry it." if covered else ".")
                 ),
                 "default_months": term,
                 "results": rows,
@@ -746,7 +746,7 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             )
         if instance.phase == Project.Phase.HANDOVER:
             raise _VE(
-                "This project has been handed over. Mark it complete instead — "
+                "This project is completed. Keep it instead — "
                 "the handover is the client's record as much as ours."
             )
         instance.delete()
@@ -881,7 +881,7 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     def dashboard_stats(self, request):
         # ponytail: judges every open project on each call; fine for dozens of
         # projects, move to a nightly job if this grows to thousands.
-        for project in Project.objects.exclude(status=Project.Status.COMPLETED):
+        for project in Project.objects.exclude(status=Project.Status.COMPLETED).select_related("source_quotation"):
             project.sync_phase()
         qs = Project.objects.all()
         total = qs.count()
@@ -901,6 +901,8 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             "at_risk": by_status.get("at_risk", 0),
             "delayed": by_status.get("delayed", 0),
             "completed": by_status.get("completed", 0),
+            # Every status with its count, so a chart can account for them all.
+            "by_status": {key: by_status.get(key, 0) for key, _ in Project.Status.choices},
             "flagged_projects": flagged,
         })
 

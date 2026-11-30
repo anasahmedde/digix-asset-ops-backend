@@ -526,6 +526,7 @@ class DeviceListSerializer(serializers.ModelSerializer):
     device_model_name = serializers.StringRelatedField(source="device_model", read_only=True)
     asset_type_name = serializers.CharField(source="asset_type.name", read_only=True, default=None)
     site_name = serializers.CharField(source="current_site.name", read_only=True, default=None)
+    held_at_name = serializers.CharField(source="held_at.name", read_only=True, default=None)
     # The picture to show: the asset's own where one was set, else the primary
     # photo in its gallery. Declared, not inferred — a bare property name in
     # `fields` serialises the file object itself and breaks the response.
@@ -550,7 +551,7 @@ class DeviceListSerializer(serializers.ModelSerializer):
             "id", "asset_code", "serial_number", "display_name", "project", "project_name", "project_on",
             "asset_type", "asset_type_name",
             "device_model", "device_model_name",
-            "status", "status_display", "source", "image", "display_image", "current_site", "site_name",
+            "status", "status_display", "source", "image", "display_image", "current_site", "site_name", "held_at", "held_at_name",
             "assigned_client", "client_name", "client_names",
             "held_as", "held_as_display", "installation_date", "warranty_status", "created_at",
         ]
@@ -625,6 +626,7 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
     asset_type_name = serializers.CharField(source="asset_type.name", read_only=True, default=None)
     brand_name = serializers.CharField(source="device_model.brand.name", read_only=True, default=None)
     site_name = serializers.CharField(source="current_site.name", read_only=True, default=None)
+    held_at_name = serializers.CharField(source="held_at.name", read_only=True, default=None)
     # The picture to show: the asset's own where one was set, else the primary
     # photo in its gallery. Declared, not inferred — a bare property name in
     # `fields` serialises the file object itself and breaks the response.
@@ -766,7 +768,7 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
             "planned_installation_cost", "actual_installation_cost",
             "cost_of_ownership", "visit_summary",
             "invoice_reference", "batch_number",
-            "current_site", "site_name", "assigned_client", "client_name",
+            "current_site", "site_name", "held_at", "held_at_name", "assigned_client", "client_name",
             "clients", "client_names",
             "project", "project_name", "project_on", "project_contract_type", "project_rental_end_date", "project_sites",
             "leftovers_settled_at", "leftovers_settled_by_name", "leftovers_grn",
