@@ -262,3 +262,62 @@ def test_suite_lets_in_only_people_given_the_right_here(settings):
     person.is_active = False
     person.save(update_fields=["is_active"])
     assert ask("hamza.rasheed@adsells.biz").data == {"allowed": False}
+
+
+@pytest.mark.django_db
+def test_suite_size_fills_the_asset_register():
+    from apps.quotations.suite import _size
+
+    assert _size({"dimensions": "12.60 × 7.87 ft"}) == {
+        "dimension_unit": "ft", "length_in": Decimal("12.60"), "width_in": Decimal("7.87")}
+    assert _size({"dimensions": "A 3.00 ft + B 2.00 ft × H 2.50 ft"})["length_in"] == Decimal("5.00")
+    assert _size({"title": "Digital Standees — 55 inches", "catalogueSnapshot": {"variantName": "55 inches"}}) == {
+        "diagonal_inches": Decimal("55")}
+    assert _size({"title": "Custom Product"}) == {}
+
+
+@pytest.mark.django_db
+def test_suite_project_waits_for_sales_then_completes_when_suite_closes_it(fake, api, unilever, django_capture_on_commit_callbacks):
+    from apps.notifications.models import Notification
+    from apps.quotations.tasks import sync_suite_jobs
+
+    manager = User.objects.create_user(username="st-pm", password="x", role="ops_manager")
+    api.post("/api/quotations/quotations/suite/create-project/", {"record_id": RID, "client": str(unilever.pk)}, format="json")
+    q = Quotation.objects.get(suite_record_id=RID)
+    project = Project.objects.get(source_quotation=q)
+    project.manager = manager
+    project.save(update_fields=["manager"])
+    assert project.start_date is not None  # the day it was created here
+
+    before = Notification.objects.filter(recipient=manager).count()
+    sync_suite_jobs()  # first read only learns where the job stands
+    assert Notification.objects.filter(recipient=manager).count() == before
+
+    # The work is done: Sales checks it in Suite before it is Completed.
+    assert project.awaits_sales_check()
+    with django_capture_on_commit_callbacks(execute=True):
+        project.status = Project.Status.SALES_CHECK
+        project.save(update_fields=["status", "updated_at"])
+    assert fake.stage == "sales_verification"
+
+    fake.stage = "closed"  # Sales signs it off in Suite
+    sync_suite_jobs()
+    project.refresh_from_db(); q.refresh_from_db()
+    assert project.status == Project.Status.COMPLETED and q.suite_closed_at is not None
+    note = Notification.objects.get(recipient=manager, title__startswith="Sales approved")
+    assert note.link == f"/projects?project={project.pk}"
+
+
+@pytest.mark.django_db
+def test_a_quotation_approved_in_suite_is_told_here(fake, unilever):
+    from apps.notifications.models import Notification
+    from apps.quotations.models import SuiteJobStage
+    from apps.quotations.tasks import sync_suite_jobs
+
+    pm = User.objects.create_user(username="st-ops", password="x", role="super_admin")
+    SuiteJobStage.objects.create(record_id="some-older-job", stage="closed")  # not the first read
+    sync_suite_jobs()
+    note = Notification.objects.get(recipient=pm)
+    assert note.title == "Quotation approved in Suite: DIGIX 2026 001" and note.link == "/quotations?view=suite"
+    sync_suite_jobs()  # told once
+    assert Notification.objects.filter(recipient=pm).count() == 1

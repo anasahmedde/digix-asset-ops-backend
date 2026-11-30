@@ -2,7 +2,7 @@
 
 A phase is a body of work, so it can be measured against what it needs to
 finish: parts procured and issued, operations built, installations run, assets
-handed over. Every figure here is counted from the work itself — nothing is
+completed. Every figure here is counted from the work itself — nothing is
 typed in, so a bar cannot flatter a project that has not moved.
 """
 from __future__ import annotations
@@ -146,23 +146,25 @@ def phase_progress(project) -> dict:
     if devices and not latest:
         installation["note"] = "No installation opened yet"
 
-    # ── Handing over: accepted by the client, not merely switched on ──
-    # Running is not the same as handed over. An asset is handed over when the
-    # client has accepted it on the Installation Tracker and it is live, or
-    # when it has already become the client's own property.
+    # ── Completed: accepted by the client, not merely switched on ──
+    # Running is not the same as done. An asset is completed when the client
+    # has accepted it on the Installation Tracker and it went live, or when it
+    # has become the client's own property. Maintenance afterwards does not
+    # undo that: an accepted screen under repair is still delivered.
     accepted = set(
         HandoverRecord.objects.filter(device_id__in=device_ids)
         .values_list("device_id", flat=True)
     )
+    after_go_live = (Device.Status.ACTIVE, Device.Status.UNDER_MAINTENANCE)
     handover = _even_split(
         [
             1.0 if (
                 d.status == Device.Status.CLIENT_PROPERTY
-                or (d.pk in accepted and d.status == Device.Status.ACTIVE)
+                or (d.pk in accepted and d.status in after_go_live)
             ) else 0.0
             for d in devices
         ],
-        "handed over",
+        "completed",
     )
 
     return {

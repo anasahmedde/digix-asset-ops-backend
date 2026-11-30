@@ -80,6 +80,22 @@ def log_device_status_change(sender, instance: Device, created: bool, **kwargs):
         detail={"from": old_status, "to": instance.status, "reason": reason},
     )
 
+    from apps.analytics.models import Alert
+
+    # Only the moves somebody should hear about; every alert notifies.
+    severity = {
+        Device.Status.ACTIVE: Alert.Severity.INFO,
+        Device.Status.UNDER_MAINTENANCE: Alert.Severity.WARNING,
+        Device.Status.DECOMMISSIONED: Alert.Severity.ERROR,
+    }.get(instance.status)
+    if severity is not None:
+        Alert.objects.create(
+            title=f"{instance.asset_code} is now {instance.get_status_display()}",
+            message=reason or f"Status changed from {dict(Device.Status.choices).get(old_status, old_status)}.",
+            severity=severity, category=Alert.Category.DEVICE_STATUS,
+            device=instance, site_id=instance.current_site_id,
+        )
+
     # The client's cover starts the day the asset goes live.
     if instance.status == Device.Status.ACTIVE:
         from apps.teams.warranties import cover_from_activation

@@ -133,7 +133,7 @@ class DeviceViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     # carries the same rows, so it answers to the same one.
     read_capability = "view_assets"
     queryset = Device.objects.select_related(
-        "asset_type", "device_model", "device_model__brand", "current_site",
+        "asset_type", "device_model", "device_model__brand", "current_site", "held_at",
         "assigned_client", "supplier", "assigned_technician", "installed_by", "project",
     ).prefetch_related(
         "images", "warranties", "clients", "project_scope_items__project",
@@ -796,6 +796,39 @@ class DeviceViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             })
         docs.sort(key=lambda d: d["at"])
         return Response([{**d, "at": d["at"].isoformat()} for d in docs])
+
+    @action(detail=True, methods=["get"], url_path="issued-parts")
+    def issued_parts(self, request, pk=None):
+        """Everything the store has issued for this asset: for its build and
+        for its maintenance visits, as the inventory log records it."""
+        from django.db.models import Q
+
+        from apps.inventory.models import IssuanceRequest
+
+        device = self.get_object()
+        rows = (
+            IssuanceRequest.objects.filter(quantity_issued__gt=0)
+            .filter(Q(asset_component__device=device) | Q(pigeon_component__device=device)
+                    | Q(maintenance_schedule__device=device))
+            .select_related("item", "unit_type", "maintenance_schedule", "maintenance_part_request")
+            .order_by("-last_issued_at", "-created_at")
+        )
+        out = []
+        for r in rows:
+            part = getattr(r, "maintenance_part_request", None)
+            out.append({
+                "id": str(r.pk), "request_number": r.request_number,
+                "name": r.what, "sku": r.item.sku if r.item_id else "",
+                "quantity": r.quantity_issued,
+                "returned": part.quantity_returned if part else 0,
+                "serials": r.issued_serials or [],
+                "for": "Maintenance" if r.maintenance_schedule_id else "Build",
+                "schedule": str(r.maintenance_schedule_id) if r.maintenance_schedule_id else None,
+                "schedule_title": r.maintenance_schedule.title if r.maintenance_schedule_id else "",
+                "issued_at": r.last_issued_at,
+                "received_by": r.received_by,
+            })
+        return Response(out)
 
     @action(detail=True, methods=["get"], url_path="bom")
     def bom_document(self, request, pk=None):

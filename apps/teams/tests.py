@@ -1261,7 +1261,7 @@ def test_a_phase_is_split_evenly_between_the_assets():
     devices[2].save(update_fields=["status"])
     bars = phase_progress(project)
     assert bars["handover"]["percent"] == 33
-    assert bars["handover"]["note"] == "1 of 3 assets handed over"
+    assert bars["handover"]["note"] == "1 of 3 assets completed"
     # Nobody has opened an installation, so none of that phase is done.
     assert bars["installation"]["percent"] == 0
 
@@ -1342,7 +1342,7 @@ def test_handing_over_needs_the_client_to_have_accepted_it():
     )
     bars = phase_progress(project)
     assert bars["handover"]["percent"] == 50
-    assert bars["handover"]["note"] == "1 of 2 assets handed over"
+    assert bars["handover"]["note"] == "1 of 2 assets completed"
 
     # An asset that became the client's own property is past handing over.
     devices[1].status = Device.Status.CLIENT_PROPERTY
@@ -1756,13 +1756,14 @@ def test_a_project_keeps_a_history_of_who_did_what_end_to_end():
 
 @pytest.mark.django_db
 def test_a_new_project_cannot_start_in_the_past():
-    """Planned from today. An existing project's old start date still saves
-    when something else on it is edited."""
+    """A project starts the day it is created here; a start date sent is
+    ignored. An existing project's old start date still saves when something
+    else on it is edited."""
     ops = User.objects.create_user(username="past-ops", password="x", role="ops_manager")
     c = _client(ops)
     yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
     r = c.post("/api/teams/projects/", {"name": "Late start", "start_date": yesterday}, format="json")
-    assert r.status_code == 400 and "start_date" in r.data
+    assert r.status_code == 201 and r.data["start_date"] == timezone.localdate().isoformat()
     r = c.post("/api/teams/projects/", {"name": "Late target", "target_date": yesterday}, format="json")
     assert r.status_code == 400 and "target_date" in r.data
 
@@ -1860,3 +1861,30 @@ def test_every_project_gets_its_own_number_when_created():
     first.save(update_fields=["name"])
     first.refresh_from_db()
     assert first.project_code == code
+
+
+@pytest.mark.django_db
+def test_an_accepted_asset_under_maintenance_still_counts_as_completed():
+    """Client's bug list: an asset accepted by the client and then put under
+    maintenance left its project at "0 of 1 handed over"."""
+    from apps.assets.models import Device
+    from apps.sites.models import HandoverRecord
+    from apps.teams.phases import phase_progress
+
+    from apps.clients.models import Client
+    from apps.sites.models import DeviceInstallation, Site
+
+    client = Client.objects.create(name="Handover Client")
+    site = Site.objects.create(name="Handover Site", client=client)
+    project = Project.objects.create(name="Handover sync")
+    assert project.start_date == timezone.localdate()  # the day it was created
+    device = Device.objects.create(display_name="Screen", project=project, current_site=site,
+                                   status=Device.Status.UNDER_MAINTENANCE)
+    assert phase_progress(project)["handover"]["note"] == "0 of 1 assets completed"
+    job = DeviceInstallation(device=device, site=site, installed_at=timezone.now())
+    job._skip_default_steps = True
+    job.save()
+    HandoverRecord.objects.create(installation=job, device=device, client=client, site=site,
+                                  handover_date=timezone.localdate(), accepted_by_name="Site Manager")
+    bars = phase_progress(project)
+    assert (bars["handover"]["percent"], bars["handover"]["note"]) == (100, "1 of 1 assets completed")

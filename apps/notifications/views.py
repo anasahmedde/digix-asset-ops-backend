@@ -338,7 +338,7 @@ class CalendarEventViewSet(viewsets.ModelViewSet):
         if request.user.can("view_projects"):
             from apps.teams.models import Project, ProjectMilestone
 
-            projects = Project.objects.exclude(status__in=["completed", "on_hold"])
+            projects = Project.objects.exclude(status__in=["sales_check", "completed", "on_hold"])
             for p in projects.filter(target_date__range=(first, last)):
                 items.append({
                     "id": f"project-target:{p.pk}", "kind": "project_target", "title": f"{p.name} - closing date",
@@ -359,5 +359,41 @@ class CalendarEventViewSet(viewsets.ModelViewSet):
                     "date": ms.due_date.isoformat(), "time": None, "project": str(ms.project_id),
                     "project_name": ms.project.name, "notes": "", "mine": False,
                 })
+        # Escalations, on the day they happened: tickets whose SLA was breached
+        # and installations past their due date.
+        from datetime import datetime as _dt
+
+        def _day(stamp):
+            try:
+                return timezone.localdate(_dt.fromisoformat(stamp) if isinstance(stamp, str) else stamp)
+            except (TypeError, ValueError):
+                return None
+
+        if request.user.can("view_tickets"):
+            from apps.tickets.models import Ticket
+
+            for t in Ticket.objects.filter(
+                Q(escalated_at__date__range=(first, last)) | Q(assignment_escalated_at__date__range=(first, last))
+                | Q(due_date_escalated_at__date__range=(first, last))
+            ).only("id", "ticket_number", "title", "escalated_at", "assignment_escalated_at", "due_date_escalated_at"):
+                for stamp in {_day(x) for x in (t.escalated_at, t.assignment_escalated_at, t.due_date_escalated_at) if x}:
+                    if stamp and first <= stamp <= last:
+                        items.append({
+                            "id": f"ticket-escalation:{t.pk}:{stamp}", "kind": "escalation",
+                            "title": f"{t.ticket_number} escalated — {t.title}", "date": stamp.isoformat(), "time": None,
+                            "project": None, "project_name": None, "notes": "", "mine": False, "link": f"/tickets?open={t.pk}",
+                        })
+        if request.user.can("view_installations"):
+            from apps.sites.models import DeviceInstallation
+
+            for inst in DeviceInstallation.objects.exclude(escalation_state={}).select_related("device", "site"):
+                for stamp in {_day(x) for x in (inst.escalation_state or {}).values()}:
+                    if stamp and first <= stamp <= last:
+                        items.append({
+                            "id": f"installation-escalation:{inst.pk}:{stamp}", "kind": "escalation",
+                            "title": f"Installation escalated — {inst.device.asset_code} @ {inst.site.name}",
+                            "date": stamp.isoformat(), "time": None, "project": None, "project_name": None,
+                            "notes": "", "mine": False, "link": f"/installation-tracker?installation={inst.pk}",
+                        })
         items.sort(key=lambda i: (i["date"], i.get("time") or "", i["title"]))
         return Response({"month": first.strftime("%Y-%m"), "items": items})

@@ -73,6 +73,8 @@ class Quotation(TimeStampedModel):
     suite_client_name = models.CharField(max_length=300, blank=True)
     suite_acknowledged_at = models.DateTimeField(null=True, blank=True)
     suite_completed_at = models.DateTimeField(null=True, blank=True)
+    # When Sales closed the Suite job: the project is Completed from then on.
+    suite_closed_at = models.DateTimeField(null=True, blank=True)
     suite_sync_error = models.TextField(blank=True)
 
     VALID_TRANSITIONS = {
@@ -141,3 +143,11 @@ class QuotationItem(TimeStampedModel):
     @property
     def line_total(self) -> Decimal:
         return (self.unit_price or Decimal("0")) * self.quantity
+
+
+class SuiteJobStage(models.Model):
+    """The Suite stage last seen for each job, so a change is told once."""
+
+    record_id = models.CharField(max_length=100, unique=True)
+    stage = models.CharField(max_length=50, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
