@@ -265,6 +265,35 @@ def test_suite_lets_in_only_people_given_the_right_here(settings):
 
 
 @pytest.mark.django_db
+def test_suite_checks_passwords_here_so_a_reset_here_works_in_suite(settings):
+    import time
+
+    import jwt
+
+    from apps.accounts.models import UserCapability
+
+    settings.SUITE_SSO_SECRET, settings.SUITE_EMAIL = "s" * 40, "asset-link@digix.com"
+
+    def ask(email, password):
+        now = int(time.time())
+        token = jwt.encode({"iss": "digix-suite", "aud": "digix-asset-ops", "email": email, "iat": now, "exp": now + 60},
+                           settings.SUITE_SSO_SECRET, algorithm="HS256")
+        return APIClient().post("/api/auth/suite-access/", {"password": password}, format="json",
+                                HTTP_AUTHORIZATION=f"Bearer {token}").data
+
+    person = User.objects.create_user(username="m.waseem@adsells.biz", email="m.waseem@adsells.biz",
+                                      password="Old-pass-1", role="supervisor")
+    UserCapability.objects.create(user=person, capability="use_suite", allowed=True)
+    assert ask("M.Waseem@adsells.biz", "Old-pass-1") == {"allowed": True, "known": True, "password_ok": True}
+    person.set_password("New-pass-2")  # an administrator resets it in Teams
+    person.save()
+    assert ask("m.waseem@adsells.biz", "Old-pass-1") == {"allowed": True, "known": True, "password_ok": False}
+    assert ask("m.waseem@adsells.biz", "New-pass-2")["password_ok"] is True
+    # Not a person here (the link's own account): Suite keeps its own password check.
+    assert ask("asset-link@digix.com", "whatever") == {"allowed": True, "known": False, "password_ok": None}
+
+
+@pytest.mark.django_db
 def test_suite_size_fills_the_asset_register():
     from apps.quotations.suite import _size
 

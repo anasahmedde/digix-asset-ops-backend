@@ -109,9 +109,6 @@ def sign_in_token(user) -> str:
 def may_sign_in(email: str) -> bool:
     """Whether Suite may let this email in: an active person here holding
     "Sign in to DIGIX Suite" (Roles & Rights), or this link's own account."""
-    from django.contrib.auth import get_user_model
-    from django.db.models import Q
-
     from common.permissions import can
 
     email = (email or "").strip().lower()
@@ -119,8 +116,18 @@ def may_sign_in(email: str) -> bool:
         return False
     if email == settings.SUITE_EMAIL.strip().lower():
         return True
-    people = get_user_model().objects.filter(is_active=True).filter(Q(email__iexact=email) | Q(username__iexact=email))
-    return any(can(u, "use_suite") for u in people)
+    return any(can(u, "use_suite") for u in people_signing_in_as(email))
+
+
+def people_signing_in_as(email: str):
+    """Active people whose login (username) or email is this address."""
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+
+    email = (email or "").strip()
+    if not email:
+        return get_user_model().objects.none()
+    return get_user_model().objects.filter(is_active=True).filter(Q(email__iexact=email) | Q(username__iexact=email))
 
 
 def _money(value) -> Decimal:

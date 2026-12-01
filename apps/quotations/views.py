@@ -207,7 +207,12 @@ class QuotationViewSet(viewsets.ModelViewSet):
 def suite_access(request):
     """Suite asks this at every password sign-in: may this email use Suite?
     Only Suite can ask: it sends a one-minute token signed with the shared
-    SSO secret, naming the email."""
+    SSO secret, naming the email.
+
+    Passwords live here: when Suite also sends the password typed at its
+    sign-in, the answer says whether this is a person here ("known") and
+    whether the password is theirs ("password_ok"), so a password set or
+    reset in Asset Management is the one Suite accepts."""
     import jwt
 
     from . import suite
@@ -220,4 +225,10 @@ def suite_access(request):
                             issuer="digix-suite", options={"require": ["exp", "iat", "email"]})
     except jwt.PyJWTError:
         return Response({"detail": "Not signed by Suite."}, status=403)
-    return Response({"allowed": suite.may_sign_in(claims["email"])})
+    answer = {"allowed": suite.may_sign_in(claims["email"])}
+    password = request.data.get("password") if hasattr(request.data, "get") else None
+    if isinstance(password, str) and password:
+        people = list(suite.people_signing_in_as(claims["email"]))
+        answer["known"] = bool(people)
+        answer["password_ok"] = any(p.check_password(password) for p in people) if people else None
+    return Response(answer)
