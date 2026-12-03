@@ -58,6 +58,7 @@ from .serializers import (
     ProductionStepTransitionSerializer,
     _project_of,
     assignee_label,
+    same_kind,
 )
 
 # Who may move assets through the status machine: oversight roles plus the
@@ -419,6 +420,14 @@ class DeviceViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
 
         device.refresh_from_db()
         return Response(DeviceDetailSerializer(device, context={"request": request}).data)
+
+    @action(detail=True, methods=["get"], url_path="same-kind")
+    def same_kind(self, request, pk=None):
+        """The other assets "Add from existing asset" can be applied to as well."""
+        return Response([
+            {"id": str(d.pk), "asset_code": d.asset_code, "display_name": d.display_name}
+            for d in same_kind(self.get_object())
+        ])
 
     @action(detail=True, methods=["post"], url_path="apply-route-template")
     def apply_route_template(self, request, pk=None):

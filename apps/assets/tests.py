@@ -2694,6 +2694,69 @@ def test_a_copied_route_leaves_the_decision_to_the_project(admin_client, inhouse
 
 
 @pytest.mark.django_db
+def test_edit_adds_an_existing_build_to_every_asset_of_the_kind(admin_client, project_build, db):
+    """Units made from one quotation line start empty: editing one of them takes
+    the components and route of an asset already worked out, for all of them."""
+    from apps.assets.models import AssetComponent, AssetType, DeviceLifecycleEvent
+    from apps.teams.costing import get_or_create_plan
+    from apps.teams.models import Project
+
+    built = project_build["device"]
+    built.asset_type = AssetType.objects.create(name="Copy Kiosk")
+    built.length_in, built.width_in = 40, 20
+    built.save()
+    _step(admin_client, built, 1, "Cutting")
+    _step(admin_client, built, 2, "Painting")
+
+    project = Project.objects.create(name="Five Kiosks")
+    units = [Device.objects.create(display_name="Kiosk 43", project=project) for _ in range(4)]
+    other_name = Device.objects.create(display_name="Totem", project=project)
+    elsewhere = Device.objects.create(display_name="Kiosk 43", project=Project.objects.create(name="Other job"))
+    vendor = Device.objects.create(display_name="Kiosk 43", project=project, source="vendor_supplied")
+    # One already has its own parts: those stay, and it takes only the route.
+    own = AssetComponent.objects.create(device=units[3], name="Own frame", quantity=1)
+
+    url = f"/api/assets/devices/{units[0].id}/"
+    offered = admin_client.get(f"{url}same-kind/")
+    assert offered.status_code == 200, offered.content
+    assert {d["id"] for d in offered.data} == {str(u.id) for u in units[1:]}
+
+    # Nothing outside the kind can be slipped in, and then nothing changes.
+    for stranger in (other_name, elsewhere, vendor):
+        r = admin_client.patch(url, {"copy_from": str(built.id), "apply_to": [str(stranger.id)]}, format="json")
+        assert r.status_code == 400 and stranger.asset_code in str(r.data["apply_to"]), r.content
+    assert not units[0].components.exists()
+
+    r = admin_client.patch(url, {
+        "copy_from": str(built.id), "apply_to": [str(u.id) for u in units[1:]],
+    }, format="json")
+    assert r.status_code == 200, r.content
+    for unit in units:
+        unit.refresh_from_db()
+        assert [s.name for s in unit.production_steps.order_by("step_number")] == ["Cutting", "Painting"]
+        assert unit.asset_type_id == built.asset_type_id and unit.length_in == 40
+        assert unit.lifecycle_events.filter(
+            event_type=DeviceLifecycleEvent.EventType.NOTE, description__contains=built.asset_code).count() == 1
+    assert units[0].components.count() == units[1].components.count() == 2
+    assert [c.pk for c in units[3].components.all()] == [own.pk]
+    assert admin_client.get(f"{url}same-kind/").data == []
+
+    # Doing it twice adds nothing twice.
+    r = admin_client.patch(url, {"copy_from": str(built.id)}, format="json")
+    assert r.status_code == 400 and "already has" in str(r.data["copy_from"]), r.content
+    assert units[0].components.count() == 2
+
+    # Nothing to copy, and an approved budget, are both said.
+    r = admin_client.patch(url, {"copy_from": str(other_name.id)}, format="json")
+    assert r.status_code == 400 and "no components or production route" in str(r.data["copy_from"])
+    plan = get_or_create_plan(project)
+    plan.status = "approved"
+    plan.save(update_fields=["status"])
+    r = admin_client.patch(f"/api/assets/devices/{other_name.id}/", {"copy_from": str(built.id)}, format="json")
+    assert r.status_code == 400 and "in execution" in str(r.data["copy_from"]), r.content
+
+
+@pytest.mark.django_db
 def test_the_store_is_only_asked_for_what_the_shelf_holds(admin_client, project_build):
     """No stock, no inventory decision; part stock, the request stops at the
     shelf and the rest is for procurement; stock already queued counts."""

@@ -1,4 +1,6 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -111,31 +113,98 @@ def copy_build_definition(source, target):
 
     Only the definition is copied — what the asset is built from and how —
     never what has happened to the source (issued stock, PO links, progress).
+    What the target already has is left alone; returns what it was given.
     """
     if target.source != Device.Source.INHOUSE:
-        return
-    for component in source.components.all():
-        AssetComponent.objects.create(
-            device=target,
-            name=component.name,
-            component_type=component.component_type,
-            quantity=component.quantity,
-            supplier=component.supplier,
-            inventory_item=component.inventory_item,
-            inventory_unit_type=component.inventory_unit_type,
-            unit=component.unit,
-            planned_unit_price=component.planned_unit_price,
+        return []
+    given = []
+    if not target.components.exists():
+        for component in source.components.all():
+            AssetComponent.objects.create(
+                device=target,
+                name=component.name,
+                component_type=component.component_type,
+                quantity=component.quantity,
+                supplier=component.supplier,
+                inventory_item=component.inventory_item,
+                inventory_unit_type=component.inventory_unit_type,
+                unit=component.unit,
+                planned_unit_price=component.planned_unit_price,
+            )
+            given[:] = ["components"]
+    if not target.production_steps.exists():
+        steps = list(source.production_steps.all().order_by("step_number"))
+        for step in steps:
+            ProductionStep.objects.create(
+                device=target,
+                step_number=step.step_number,
+                name=step.name,
+                # The operations carry over; where each happens does not. That is
+                # the project's decision for this asset, made in Execution.
+                expected_days=step.expected_days,
+                planned_cost=step.planned_cost,
+            )
+        if steps:
+            given.append("production route")
+    return given
+
+
+def same_kind(device):
+    """The other assets of `device`'s kind that can still be given a build.
+
+    Units of one quotation line carry the same name on the same project and
+    often no type yet, so the name counts as well as the type. Only assets we
+    build ourselves, not out in the field, not yet in execution, and missing
+    their components or their production route.
+    """
+    kind = Q()
+    if device.asset_type_id:
+        kind |= Q(asset_type_id=device.asset_type_id)
+    if device.display_name.strip():
+        kind |= Q(display_name__iexact=device.display_name.strip())
+    if not kind:
+        return []
+    others = (
+        Device.objects.filter(
+            kind, project_id=device.project_id, source=Device.Source.INHOUSE,
+            status__in=(Device.Status.PROCURED, Device.Status.IN_PRODUCTION, Device.Status.IN_STOCK),
         )
-    for step in source.production_steps.all().order_by("step_number"):
-        ProductionStep.objects.create(
-            device=target,
-            step_number=step.step_number,
-            name=step.name,
-            # The operations carry over; where each happens does not. That is
-            # the project's decision for this asset, made in Execution.
-            expected_days=step.expected_days,
-            planned_cost=step.planned_cost,
+        .exclude(pk=device.pk)
+        .filter(Q(components__isnull=True) | Q(production_steps__isnull=True))
+        .select_related("project__cost_plan")
+        .distinct()
+        .order_by("asset_code")
+    )
+    return [other for other in others if not other.is_locked]
+
+
+SIZE_FIELDS = ("length_in", "width_in", "depth_in", "diagonal_inches")
+
+
+def add_from_existing(source, targets, user):
+    """Give each of `targets` the build of `source`, filling only what is empty."""
+    done = 0
+    for target in targets:
+        given = copy_build_definition(source, target)
+        if not given:
+            continue
+        done += 1
+        # Its kind and size too, when nobody has said them yet.
+        filled = []
+        if not target.asset_type_id and source.asset_type_id:
+            target.asset_type = source.asset_type
+            filled.append("asset_type")
+        if all(getattr(target, f) is None for f in SIZE_FIELDS):
+            for field in (*SIZE_FIELDS, "dimension_unit"):
+                setattr(target, field, getattr(source, field))
+                filled.append(field)
+        if filled:
+            target.save(update_fields=[*filled, "updated_at"])
+        DeviceLifecycleEvent.objects.create(
+            device=target, event_type=DeviceLifecycleEvent.EventType.NOTE, performed_by=user,
+            description=f"{' and '.join(given).capitalize()} added from {source.asset_code}",
         )
+    return done
 
 
 def _upsert_asset_warranty(device, kind, *, end=None, months=None):
@@ -727,6 +796,11 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
     copy_from = serializers.PrimaryKeyRelatedField(
         queryset=Device.objects.all(), write_only=True, required=False, allow_null=True
     )
+    # With copy_from on an edit: the other assets of its kind to give the same
+    # build to, chosen from the ones same-kind/ offers.
+    apply_to = serializers.PrimaryKeyRelatedField(
+        queryset=Device.objects.all(), many=True, write_only=True, required=False
+    )
     procurement_po_number = serializers.CharField(
         source="procurement_item.purchase_order.po_number", read_only=True, default=None
     )
@@ -778,7 +852,7 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
             "assigned_vendor", "assigned_vendor_name", "assigned_vendor_contact", "assigned_to_display",
             "supply_vendor_name", "supply_vendor_contact",
             "is_locked", "route_complete", "procurement_item", "procurement_po_number",
-            "procurement_requested_at", "copy_from",
+            "procurement_requested_at", "copy_from", "apply_to",
             "installation_date", "installed_by", "installed_by_name",
             "warranty_status", "active_warranty",
             "tickets_total", "tickets_open",
@@ -797,6 +871,7 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
         client_end = validated_data.pop("client_warranty_end", None)
         vendor_end = validated_data.pop("vendor_warranty_end", None)
         source = validated_data.pop("copy_from", None)
+        validated_data.pop("apply_to", None)
         device = super().create(validated_data)
         _upsert_asset_warranty(device, "client", end=client_end, months=months)
         _upsert_asset_warranty(device, "vendor", end=vendor_end)
@@ -870,10 +945,38 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
             })
         return attrs
 
+    def _check_copy(self, instance, source, others, route):
+        """May this asset, and the others ticked, be given `source`'s build?"""
+        problem = None
+        if source.pk == instance.pk:
+            problem = "Choose another asset to copy from."
+        elif route != Device.Source.INHOUSE:
+            problem = "Only an in-house build has components and a production route."
+        elif not (source.components.exists() or source.production_steps.exists()):
+            problem = f"{source.asset_code} has no components or production route to copy."
+        elif instance.is_locked:
+            problem = (
+                f"{instance.asset_code} is in execution — its components and production "
+                "route are fixed."
+            )
+        if problem:
+            raise serializers.ValidationError({"copy_from": problem})
+        allowed = {d.pk for d in same_kind(instance)} if others else set()
+        refused = [d.asset_code for d in others if d.pk not in allowed]
+        if refused:
+            raise serializers.ValidationError({"apply_to": (
+                f"{', '.join(refused)} cannot take this build: not the same kind, already "
+                "complete, or in execution."
+            )})
+
     def update(self, instance, validated_data):
         months = validated_data.pop("client_warranty_months", None)
         client_end = validated_data.pop("client_warranty_end", None)
         vendor_end = validated_data.pop("vendor_warranty_end", None)
+        source = validated_data.pop("copy_from", None)
+        others = validated_data.pop("apply_to", [])
+        if source is not None:
+            self._check_copy(instance, source, others, validated_data.get("source", instance.source))
         # Status changes must go through the /transition/ action so the
         # machine is enforced and every flip is journalled with a reason.
         validated_data.pop("status", None)
@@ -884,7 +987,15 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
             instance.assigned_technician, instance.assigned_vendor_name, instance.assigned_vendor_contact
         ) if (instance.assigned_technician_id or instance.assigned_vendor_name) else ""
 
-        device = super().update(instance, validated_data)
+        with transaction.atomic():
+            device = super().update(instance, validated_data)
+            if source is not None:
+                request = self.context.get("request")
+                if not add_from_existing(source, [device, *others], request.user if request else None):
+                    raise serializers.ValidationError({"copy_from": (
+                        "Nothing was added: this asset already has its components and "
+                        "production route. Remove them first to take another asset's."
+                    )})
 
         after = assignee_label(
             device.assigned_technician, device.assigned_vendor_name, device.assigned_vendor_contact
