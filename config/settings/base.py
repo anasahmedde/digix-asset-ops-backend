@@ -90,6 +90,8 @@ MIDDLEWARE = [
     # The field app's offline outbox: acts carry the time they happened and
     # a once-only key (common/clock.py).
     "common.clock.FieldSyncMiddleware",
+    # A page being read looks each thing up once (common/read_once.py).
+    "common.read_once.ReadOnceMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

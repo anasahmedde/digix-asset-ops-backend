@@ -29,6 +29,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.tickets.models import Ticket, TicketComment
 
 from common import clock
+from common.read_once import loaded
 
 from . import activity
 from .models import MaintenanceSchedule, MaintenanceVisit, MaintenanceVisitPhoto
@@ -136,6 +137,9 @@ def technician_here(visit: MaintenanceVisit) -> bool:
 
 def current_visit(job: MaintenanceSchedule) -> MaintenanceVisit | None:
     """The visit the job is on: the last one raised."""
+    rounds = loaded(job, "visits")
+    if rounds is not None:
+        return max(rounds, key=lambda v: (v.sequence, v.created_at), default=None)
     return job.visits.order_by("-sequence", "-created_at").first()
 
 
@@ -430,7 +434,10 @@ def parts_not_yet_in_hand(visit: MaintenanceVisit):
     from .models import MaintenancePartRequest
 
     waiting = []
-    for line in visit.schedule.part_requests.select_related("issuance_request").all():
+    lines = loaded(visit.schedule, "part_requests")
+    if lines is None:
+        lines = visit.schedule.part_requests.select_related("issuance_request").all()
+    for line in lines:
         if line.visit_id not in (None, visit.pk):
             continue
         if line.status == MaintenancePartRequest.Status.REQUESTED:
@@ -902,7 +909,10 @@ def component_costs(visit: MaintenanceVisit, prices=None):
     """
     said = {str(k): v for k, v in (prices or {}).items()}
     out = []
-    for line in visit.schedule.part_requests.select_related("item", "unit_type").all():
+    lines = loaded(visit.schedule, "part_requests")
+    if lines is None:
+        lines = visit.schedule.part_requests.select_related("item", "unit_type").all()
+    for line in lines:
         if line.visit_id != visit.pk or not line.quantity_used:
             continue
         unit = (
@@ -945,6 +955,9 @@ def component_costs(visit: MaintenanceVisit, prices=None):
 
 def paused_since(visit: MaintenanceVisit):
     """When the work on this visit was paused, or None while it is going."""
+    stops = loaded(visit, "pauses")
+    if stops is not None:
+        return next((p.paused_at for p in stops if p.resumed_at is None), None)
     return visit.pauses.filter(resumed_at__isnull=True).values_list("paused_at", flat=True).first()
 
 
@@ -990,7 +1003,8 @@ def pause_on_check_out(user, when):
 
 
 def _pause_pairs(visit):
-    return [(p.paused_at, p.resumed_at) for p in visit.pauses.order_by("paused_at")]
+    stops = loaded(visit, "pauses")  # kept in the order they were paused
+    return [(p.paused_at, p.resumed_at) for p in (visit.pauses.order_by("paused_at") if stops is None else stops)]
 
 
 def work_spells(visit: MaintenanceVisit):

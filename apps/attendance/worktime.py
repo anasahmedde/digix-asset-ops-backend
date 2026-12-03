@@ -84,18 +84,27 @@ def stays(user_id, site_id, first_act, done):
     """Every stay at the site over a job: the check-in its work began under,
     each check-out and check-in again, up to the check-out after it was done."""
     from .models import AttendanceRecord
+    from .sessions import every_record, reading
 
     if not user_id or not site_id or not first_act:
         return None
-    mine = AttendanceRecord.objects.filter(user_id=user_id)
-    came = mine.filter(
-        check_type=AttendanceRecord.CheckType.CHECK_IN, site_id=site_id, created_at__lte=first_act,
-    ).order_by("-created_at").first()
+    CHECK_IN = AttendanceRecord.CheckType.CHECK_IN
+    if reading():
+        mine = every_record(user_id)
+        came = next((
+            r for r in reversed(mine)
+            if r.check_type == CHECK_IN and r.site_id == site_id and r.created_at <= first_act
+        ), None)
+        since = [] if came is None else [r for r in mine if r.created_at >= came.created_at]
+    else:
+        mine = AttendanceRecord.objects.filter(user_id=user_id)
+        came = mine.filter(check_type=CHECK_IN, site_id=site_id, created_at__lte=first_act).order_by("-created_at").first()
+        since = [] if came is None else mine.filter(created_at__gte=came.created_at).order_by("created_at")
     if came is None:
         return None
     out, stay = [], None
     # ponytail: capped read; a job spans a few days of check-ins, not hundreds.
-    for r in mine.filter(created_at__gte=came.created_at).order_by("created_at")[:200]:
+    for r in since[:200]:
         if r.check_type == AttendanceRecord.CheckType.CHECK_OUT:
             if stay:
                 stay["checked_out_at"], stay["offline"] = r.created_at, stay["offline"] or r.recorded_offline

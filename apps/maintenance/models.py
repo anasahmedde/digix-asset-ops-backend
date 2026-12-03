@@ -4,6 +4,7 @@ from django.utils import timezone
 
 from common import clock
 from common.models import TimeStampedModel
+from common.read_once import loaded
 
 
 class MaintenanceSchedule(TimeStampedModel):
@@ -328,6 +329,9 @@ class MaintenanceVisit(TimeStampedModel):
         return self.status in (self.Status.PLANNED, self.Status.IN_PROGRESS)
 
     def photos_of(self, kind) -> int:
+        shots = loaded(self, "photos")
+        if shots is not None:
+            return sum(1 for p in shots if p.kind == kind)
         return self.photos.filter(kind=kind).count()
 
     @property

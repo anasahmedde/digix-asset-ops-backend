@@ -958,7 +958,7 @@ class DeviceDetailSerializer(HidesMoney, serializers.ModelSerializer):
         return {row["to_value"]: row["at"] for row in rows}
 
     def get_lifecycle_events(self, obj):
-        events = obj.lifecycle_events.order_by("-created_at")[:10]
+        events = obj.lifecycle_events.select_related("performed_by").order_by("-created_at")[:10]
         return DeviceLifecycleEventSerializer(events, many=True).data
 
     def get_tickets_total(self, obj):

@@ -7,6 +7,8 @@ typed in, so a bar cannot flatter a project that has not moved.
 """
 from __future__ import annotations
 
+from common.read_once import read_once
+
 from .costing import project_devices
 
 
@@ -42,6 +44,7 @@ def _even_split(shares: list[float], thing: str) -> dict:
     )
 
 
+@read_once(lambda project: project.pk)
 def phase_progress(project) -> dict:
     """Each phase of this project, with how much of it is finished.
 

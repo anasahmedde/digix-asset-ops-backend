@@ -109,6 +109,8 @@ def payable_orders():
         .prefetch_related(
             "payments", "invoices", "items__bom_line__project",
             "items__asset_components__device__project", "items__procured_devices__project",
+            "items__asset_components__device__project_scope_items__project",
+            "items__procured_devices__project_scope_items__project", "items__reorder_requests",
         )
     )
 
@@ -355,18 +357,22 @@ def inventory() -> dict:
     from apps.assets.models import Device
     from apps.inventory.models import InventoryItem, InventoryUnit, PigeonHole
     from apps.inventory.serializers import InventoryItemSerializer
+    from apps.inventory.services import batch_moves
     from apps.reports.builders import _asset_costs
 
     valuer = InventoryItemSerializer(context={})
     materials = []
-    for item in InventoryItem.objects.filter(quantity__gt=0).select_related("material_type"):
+    for item in InventoryItem.objects.filter(quantity__gt=0).select_related("material_type").prefetch_related(batch_moves()):
         value = valuer.get_total_value(item)
         materials.append({
             "id": str(item.id), "name": item.material_type.name, "where": "Store",
             "quantity": item.quantity, "unit": item.material_type.unit,
             "value": money(value) if value is not None else None,
         })
-    for hole in PigeonHole.objects.filter(quantity__gt=0, item__isnull=False).select_related("item__material_type", "project"):
+    for hole in (
+        PigeonHole.objects.filter(quantity__gt=0, item__isnull=False)
+        .select_related("item__material_type", "project").prefetch_related(batch_moves("item__movements"))
+    ):
         cost = valuer.get_latest_cost(hole.item)
         materials.append({
             "id": str(hole.id), "name": hole.item.material_type.name,
@@ -390,7 +396,7 @@ def inventory() -> dict:
     gone = (S.PROCURED, S.IN_PRODUCTION, S.CLIENT_PROPERTY, S.DECOMMISSIONED)
     devices = list(
         Device.objects.exclude(status__in=gone).select_related("asset_type", "current_site", "project")
-        .order_by("asset_code")
+        .prefetch_related("project_scope_items__project").order_by("asset_code")
     )
     costs = [{} for _ in devices]
     _asset_costs(devices, costs)

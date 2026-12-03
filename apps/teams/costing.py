@@ -12,6 +12,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Q
 
+from common.read_once import read_once
+
 from .models import ProjectBudget, ProjectScopeItem
 
 CENT = Decimal("0.01")
@@ -45,6 +47,7 @@ def component_unit(component) -> str:
     return "piece"
 
 
+@read_once(lambda **lookup: tuple(lookup.items()))
 def last_procured_price(**lookup):
     """(unit price, PO number) of the last receipt of this inventory line.
 
@@ -96,14 +99,17 @@ def get_or_create_plan(project):
     return plan
 
 
-def build_plan(project):
+def build_plan(project, devices=None):
     """The whole estimate, line by line, with the totals worked out.
+
+    ``devices``: the project's assets with their parts and steps, where the
+    caller has already read them.
 
     Read-only: looking at a project's plan does not create one. A saved plan
     is what locks execution until approval, so merely opening the Planning tab
     on a project already under way must not freeze it.
     """
-    plan = ProjectBudget.objects.filter(project=project).first()
+    plan = ProjectBudget.objects.filter(project=project).select_related("submitted_by", "decided_by").first()
     has_plan = plan is not None
     if plan is None:
         plan = ProjectBudget(project=project)  # unsaved — for display only
@@ -112,10 +118,11 @@ def build_plan(project):
     unpriced = 0
     materials_total = Decimal("0")
     production_total = Decimal("0")
-    devices = project_devices(project).prefetch_related(
-        "components__inventory_item__material_type", "components__inventory_unit_type",
-        "production_steps",
-    )
+    if devices is None:
+        devices = project_devices(project).prefetch_related(
+            "components__inventory_item__material_type", "components__inventory_unit_type",
+            "production_steps",
+        )
     # Each asset's own material cost, so the estimate reads asset by asset —
     # including assets with nothing listed yet.
     assets = []
@@ -215,7 +222,8 @@ def build_plan(project):
 
     overheads = []
     overheads_total = Decimal("0")
-    for line in project.cost_lines.all():
+    cost_lines = list(project.cost_lines.all())
+    for line in cost_lines:
         amount = money(line.amount)
         overheads_total += amount
         overheads.append({
@@ -269,7 +277,7 @@ def build_plan(project):
         "decision_notes": plan.decision_notes,
         # Types already in use, so the next line can reuse the same word.
         "cost_types": sorted(
-            set(project.cost_lines.values_list("cost_type", flat=True))
+            {line.cost_type for line in cost_lines}
             | {"Travelling", "Labour", "Transport", "Accommodation"}
         ),
     }
@@ -349,19 +357,19 @@ def component_actual(component):
 def build_actuals(project):
     """What the project has actually cost so far, against what was approved."""
     plan = ProjectBudget.objects.filter(project=project).first()
-    estimate = build_plan(project)
+    devices = list(project_devices(project).prefetch_related(
+        "components__inventory_item__material_type",
+        "components__inventory_unit_type",
+        "components__purchase_order_item__purchase_order",
+        "production_steps", "work_orders", "installations",
+    ))
+    estimate = build_plan(project, devices)
 
     assets = []
     materials_actual = Decimal("0")
     production_actual = Decimal("0")
     work_orders_actual = Decimal("0")
     installation_actual = Decimal("0")
-    devices = project_devices(project).prefetch_related(
-        "components__inventory_item__material_type",
-        "components__inventory_unit_type",
-        "components__purchase_order_item__purchase_order",
-        "production_steps", "work_orders", "installations",
-    )
     for device in devices:
         lines = []
         asset_total = Decimal("0")

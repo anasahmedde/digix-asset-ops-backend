@@ -4,6 +4,8 @@ transaction.atomic()."""
 
 from rest_framework import serializers
 
+from common.read_once import loaded
+
 from .models import GoodsReceipt, GoodsReceiptLine, InventoryItem, InventoryUnit, StockMovement
 
 
@@ -893,6 +895,17 @@ def _out_of_pigeon_hole(request_row, quantity, unit_ids=None):
     return serials
 
 
+def batch_moves(path="movements"):
+    """The movements ``batches_for`` reads, for fetching with a list of items."""
+    from django.db.models import Prefetch
+
+    from .models import StockMovement
+
+    return Prefetch(path, queryset=StockMovement.objects.select_related(
+        "goods_receipt_line__receipt__purchase_order__supplier", "goods_receipt_line__po_item",
+    ).order_by("created_at", "batch_number"))
+
+
 def batches_for(item):
     """What is on the shelf, batch by batch, and where each batch sits.
 
@@ -904,12 +917,14 @@ def batches_for(item):
     """
     from .models import StockMovement
 
-    moves = list(
-        item.movements.select_related(
-            "goods_receipt_line__receipt__purchase_order__supplier",
-            "goods_receipt_line__po_item",
-        ).order_by("created_at", "batch_number")
-    )
+    moves = loaded(item, "movements")  # in this order too: see batch_moves
+    if moves is None:
+        moves = list(
+            item.movements.select_related(
+                "goods_receipt_line__receipt__purchase_order__supplier",
+                "goods_receipt_line__po_item",
+            ).order_by("created_at", "batch_number")
+        )
     batches = []
     consumed = 0
     for m in moves:

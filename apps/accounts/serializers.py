@@ -74,7 +74,8 @@ class UserSerializer(DateOrder, serializers.ModelSerializer):
         return boss.get_full_name() or boss.username
 
     def get_direct_report_count(self, obj):
-        return obj.direct_reports.count()
+        total = getattr(obj, "direct_report_total", None)  # counted with the list
+        return obj.direct_reports.count() if total is None else total
 
     # Everything this person may do, after their role's defaults are
     # adjusted. The screen hides what it must from this, and the server

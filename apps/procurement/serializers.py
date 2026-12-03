@@ -59,7 +59,7 @@ class PurchaseOrderItemSerializer(HidesMoney, serializers.ModelSerializer):
     line_detail = serializers.SerializerMethodField()
 
     def get_procured_asset_codes(self, obj):
-        return list(obj.procured_devices.values_list("asset_code", flat=True))
+        return [d.asset_code for d in obj.procured_devices.all()]
 
     unit = serializers.SerializerMethodField()
 

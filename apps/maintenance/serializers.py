@@ -2,6 +2,7 @@ from common.dates import DateOrder
 from rest_framework import serializers
 
 from common.money import HidesMoney
+from common.read_once import loaded, read_once, reading
 
 from .models import (
     MaintenancePartRequest,
@@ -12,6 +13,30 @@ from .models import (
     MaintenanceVisitPhoto,
     MaintenancePurchase,
 )
+
+
+# Who was on each asset last, for a whole list at once (a key of one: the
+# answer is the same for every row).
+@read_once(lambda: "all")
+def _last_attended():
+    return {
+        done.schedule.device_id: done
+        for done in MaintenanceRecord.objects
+        .filter(schedule__device_id__isnull=False, performed_by__isnull=False)
+        .select_related("performed_by", "schedule")
+        .order_by("schedule__device_id", "-performed_at").distinct("schedule__device_id")
+    }
+
+
+@read_once(lambda: "all")
+def _last_sent():
+    return {
+        sent.schedule.device_id: sent
+        for sent in MaintenanceVisit.objects
+        .filter(schedule__device_id__isnull=False, assigned_to__isnull=False)
+        .select_related("assigned_to", "schedule")
+        .order_by("schedule__device_id", "-due_date", "-created_at").distinct("schedule__device_id")
+    }
 
 
 class MaintenanceScheduleSerializer(DateOrder, serializers.ModelSerializer):
@@ -37,7 +62,11 @@ class MaintenanceScheduleSerializer(DateOrder, serializers.ModelSerializer):
         same way — a round that reported itself differently is how the two
         screens drifted apart in the first place.
         """
-        rounds = obj.visits.order_by("sequence", "created_at")
+        rounds = loaded(obj, "visits")
+        if rounds is None:
+            rounds = obj.visits.order_by("sequence", "created_at")
+        else:
+            rounds.sort(key=lambda v: (v.sequence, v.created_at))
         return MaintenanceVisitSerializer(rounds, many=True, context=self.context).data
     is_corrective = serializers.SerializerMethodField()
 
@@ -85,15 +114,17 @@ class MaintenanceScheduleSerializer(DateOrder, serializers.ModelSerializer):
     def get_last_technician_on_asset(self, obj):
         if not obj.device_id:
             return None
-        from .models import MaintenanceRecord
-
-        done = (
-            MaintenanceRecord.objects
-            .filter(schedule__device_id=obj.device_id, performed_by__isnull=False)
-            .select_related("performed_by", "schedule")
-            .order_by("-performed_at")
-            .first()
-        )
+        listing = reading() and isinstance(self.parent, serializers.ListSerializer)
+        if listing:
+            done = _last_attended().get(obj.device_id)
+        else:
+            done = (
+                MaintenanceRecord.objects
+                .filter(schedule__device_id=obj.device_id, performed_by__isnull=False)
+                .select_related("performed_by", "schedule")
+                .order_by("-performed_at")
+                .first()
+            )
         if done is not None:
             who = done.performed_by
             return {
@@ -105,15 +136,16 @@ class MaintenanceScheduleSerializer(DateOrder, serializers.ModelSerializer):
             }
         # Nothing finished yet — the last person who was sent is the best
         # answer there is.
-        from .models import MaintenanceVisit
-
-        sent = (
-            MaintenanceVisit.objects
-            .filter(schedule__device_id=obj.device_id, assigned_to__isnull=False)
-            .select_related("assigned_to")
-            .order_by("-due_date", "-created_at")
-            .first()
-        )
+        if listing:
+            sent = _last_sent().get(obj.device_id)
+        else:
+            sent = (
+                MaintenanceVisit.objects
+                .filter(schedule__device_id=obj.device_id, assigned_to__isnull=False)
+                .select_related("assigned_to")
+                .order_by("-due_date", "-created_at")
+                .first()
+            )
         if sent is None:
             return None
         who = sent.assigned_to

@@ -2,7 +2,7 @@ from apps.notifications.service import inform_line, who as _who
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from common.noops import RefusesSilentNoOps
@@ -10,11 +10,13 @@ from common.dates import refuse_past
 from rest_framework import status as drf_status
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
 from common.permissions import CapabilityGate, can, can_for_project
 from apps.notifications import service as notices
+
+from apps.assets.models import AssetComponent, Device
 
 from .lines import describe_asset, describe_component, line_text
 from .models import PurchaseOrder, PurchaseOrderItem
@@ -27,6 +29,24 @@ from .serializers import (
     PurchaseOrderTransitionSerializer,
 )
 from .services import receive_against_po
+
+
+def _lines_to_read():
+    """Order lines with what they point at, for a page being read: what a
+    line is, and who it is for, is worked out from those."""
+    part = ("inventory_item__material_type__category", "inventory_unit_type__category")
+    return PurchaseOrderItem.objects.select_related(
+        "asset_type", "device_model__brand", "material_type__category", "variance_decided_by", *part,
+        "bom_line__project", "bom_line__material_type__category", "bom_line__asset_type",
+        "bom_line__device_model__brand",
+    ).prefetch_related(
+        Prefetch("asset_components", queryset=AssetComponent.objects.select_related("device__project", *part)),
+        "asset_components__device__project_scope_items__project",
+        Prefetch("procured_devices", queryset=Device.objects.select_related(
+            "project", "asset_type", "device_model__brand",
+        )),
+        "procured_devices__project_scope_items__project", "reorder_requests",
+    )
 
 
 class PurchaseOrderViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
@@ -63,6 +83,16 @@ class PurchaseOrderViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     filterset_fields = ["status", "supplier"]
     search_fields = ["po_number"]
     ordering_fields = ["created_at", "order_date", "total_amount"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.method in SAFE_METHODS:
+            # Read together, not line by line. Only for a read: whatever is
+            # changed is read back fresh (common/read_once.py).
+            qs = qs.select_related("payment_terms").prefetch_related(None).prefetch_related(
+                Prefetch("items", queryset=_lines_to_read()),
+            )
+        return qs
 
     def perform_create(self, serializer):
         po = serializer.save(ordered_by=self.request.user)
@@ -1103,6 +1133,11 @@ class PurchaseOrderItemViewSet(viewsets.ModelViewSet):
     read_capability = "view_procurement"
     write_capability = "raise_po"
     filterset_fields = ["purchase_order"]
+
+    def get_queryset(self):
+        if self.request.method in SAFE_METHODS:
+            return _lines_to_read().select_related("purchase_order")
+        return super().get_queryset()
 
     EDITABLE = ("draft", "pending_approval")
 

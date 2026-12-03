@@ -2,7 +2,7 @@ from apps.notifications.service import inform_line, who as _who
 import uuid
 
 from django.db import transaction
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, Prefetch, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from common.noops import RefusesSilentNoOps
@@ -134,9 +134,10 @@ class DeviceViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     read_capability = "view_assets"
     queryset = Device.objects.select_related(
         "asset_type", "device_model", "device_model__brand", "current_site", "held_at",
-        "assigned_client", "supplier", "assigned_technician", "installed_by", "project",
+        "assigned_client", "supplier", "assigned_technician", "installed_by", "project__client",
+        "current_site__client",
     ).prefetch_related(
-        "images", "warranties", "clients", "project_scope_items__project",
+        "images", "warranties", "clients", "project_scope_items__project__client",
     ).all()
     permission_classes = [IsAuthenticated, CapabilityGate]
     write_capability = "edit_assets"
@@ -217,6 +218,13 @@ class DeviceViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
         # assets the server then refused.
         if self.request.query_params.get("unassigned") in ("1", "true", "True"):
             qs = qs.filter(project__isnull=True, project_scope_items__isnull=True)
+        if self.action == "retrieve":
+            # The parts list says where each part stands with the store and the
+            # supplier: read together, not part by part.
+            qs = qs.prefetch_related(Prefetch("components", queryset=AssetComponent.objects.select_related(
+                "supplier", "inventory_item__material_type", "inventory_unit_type", "inventory_unit",
+                "purchase_order_item__purchase_order", "increase_requested_by",
+            ).prefetch_related("issuance_requests", "pigeon_requests__requested_by", "warranties", "fitted_units")))
         return qs
 
     def get_serializer_class(self):

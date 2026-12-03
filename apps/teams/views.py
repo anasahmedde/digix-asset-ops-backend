@@ -9,7 +9,7 @@ from rest_framework import status as drf_status
 from common.noops import RefusesSilentNoOps
 from rest_framework import viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
 from common.permissions import CapabilityGate, can, can_for_project, is_project_manager
@@ -214,12 +214,13 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
     def get_queryset(self):
-        return (
+        qs = (
             Project.objects
             .select_related("client", "site", "manager")
             .prefetch_related("scope_items", "milestones")
             .order_by("-created_at")
         )
+        return qs.prefetch_related("sites") if self.request.method in SAFE_METHODS else qs
 
     def get_serializer_class(self):
         if self.action == "list":

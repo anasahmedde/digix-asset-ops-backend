@@ -1,5 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Count, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from common.noops import RefusesSilentNoOps
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -133,6 +135,18 @@ class UserViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     action_capabilities = {"names": ("view_team", "issue_stock")}
     permission_classes = [IsAuthenticated, IsSelfOrSuperAdmin, CapabilityGate]
     filterset_fields = ["role", "is_active", "is_field_staff"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list":
+            # Each row names the person's manager, rights and team size. The
+            # count is its own subquery: grouping would drop the list's order.
+            team = User.objects.filter(reports_to=OuterRef("pk")).order_by().values("reports_to")
+            qs = (
+                qs.select_related("reports_to", "supplier").prefetch_related("capability_overrides")
+                .annotate(direct_report_total=Coalesce(Subquery(team.annotate(n=Count("pk")).values("n")), 0))
+            )
+        return qs
 
     @action(detail=False, methods=["get"])
     def names(self, request):

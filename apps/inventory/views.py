@@ -49,7 +49,7 @@ from .serializers import (
     IssuanceSerializer,
     StockMovementSerializer,
 )
-from .services import apply_issuance_stock_out, issue_against_request, stock_inspected_line
+from .services import apply_issuance_stock_out, batch_moves, issue_against_request, stock_inspected_line
 
 
 # Who may read what the store carries: the store and its readers, and
@@ -129,7 +129,8 @@ class InventoryItemViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
                 qs = qs.filter(quantity__lte=F("min_stock_level"))
             elif value in ("false", "0"):
                 qs = qs.filter(quantity__gt=F("min_stock_level"))
-        return qs
+        # Each row's value and bins come from its batches: read together.
+        return qs.prefetch_related(batch_moves()) if self.action == "list" else qs
 
     @action(detail=True, methods=["post"], url_path="write-off")
     def write_off(self, request, pk=None):

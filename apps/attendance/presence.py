@@ -13,6 +13,7 @@ from common import clock
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .models import AttendanceRecord
+from .sessions import every_record, reading
 
 
 def on_duty(user) -> bool:
@@ -31,12 +32,16 @@ def clocked_in_at(user, site_id) -> bool:
     """True when the person's latest attendance record is a check-in at this site."""
     # Judged as of the act: a scan recorded offline at 10:30 asks where the
     # person was at 10:30, not where they checked in since.
-    last = (
-        AttendanceRecord.objects.filter(user=user, created_at__lte=clock.now())
-        .order_by("-created_at")
-        .values_list("check_type", "site_id")
-        .first()
-    )
+    if reading():
+        mine = every_record(getattr(user, "pk", user))
+        last = next(((r.check_type, r.site_id) for r in reversed(mine) if r.created_at <= clock.now()), None)
+    else:
+        last = (
+            AttendanceRecord.objects.filter(user=user, created_at__lte=clock.now())
+            .order_by("-created_at")
+            .values_list("check_type", "site_id")
+            .first()
+        )
     if not last:
         return False
     check_type, where = last

@@ -3,6 +3,7 @@ from django.db import models
 
 from common.codes import generate_code
 from common.models import TimeStampedModel
+from common.read_once import loaded, read_once
 from common.utils import upload_to_path
 
 
@@ -368,10 +369,16 @@ class Device(TimeStampedModel):
         """
         if self.image:
             return self.image
-        photo = (
-            self.images.filter(is_primary=True).first()
-            or self.images.order_by("sort_order", "created_at").first()
-        )
+        gallery = loaded(self, "images")
+        if gallery is not None:
+            photo = next((p for p in gallery if p.is_primary), None) or min(
+                gallery, key=lambda p: (p.sort_order, p.created_at), default=None,
+            )
+        else:
+            photo = (
+                self.images.filter(is_primary=True).first()
+                or self.images.order_by("sort_order", "created_at").first()
+            )
         return photo.image if photo is not None else None
 
     @property
@@ -384,6 +391,13 @@ class Device(TimeStampedModel):
         """
         if self.project_id:
             return self.project
+        rows = loaded(self, "project_scope_items")
+        if rows is not None:
+            return rows[0].project if rows else None
+        return self._scoped_project()
+
+    @read_once(lambda self: self.pk)
+    def _scoped_project(self):
         from apps.teams.models import ProjectScopeItem
 
         row = (

@@ -6,6 +6,7 @@ from django.core.validators import RegexValidator
 from django.db import models
 
 from common.models import TimeStampedModel
+from common.read_once import read_once
 
 
 class User(AbstractUser):
@@ -107,6 +108,7 @@ class User(AbstractUser):
     def can(self, capability: str) -> bool:
         return capability in self.capabilities
 
+    @read_once(lambda self, other: (self.pk, other.pk))
     def manages(self, other) -> bool:
         """Is this person somewhere up the other's reporting line?
 

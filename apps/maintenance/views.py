@@ -2,7 +2,7 @@ import hashlib
 
 from apps.notifications.service import inform_line, who as _who
 from django.db import transaction
-from django.db.models import DateField, Q
+from django.db.models import DateField, Prefetch, Q
 from django.db.models.functions import Cast, Coalesce
 from django.core.files.uploadedfile import UploadedFile
 from rest_framework import serializers as drf_serializers
@@ -337,6 +337,20 @@ class MaintenancePartRequestViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(line).data)
 
 
+def _visits_to_read(qs):
+    """Visits with everything the visit panel shows, for a page being read."""
+    return qs.select_related(
+        "assigned_to", "reviewed_by", "asset_verified_by", "record__performed_by",
+    ).prefetch_related(
+        "helpers", "photos__taken_by", "purchases__bought_by", "pauses",
+        "record__components_used", "record__photos", "record__cost_lines",
+    )
+
+
+def _parts_to_read():
+    return MaintenancePartRequest.objects.select_related("item__material_type", "unit_type", "issuance_request")
+
+
 class MaintenanceScheduleViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     # Reading this is a permission, not just a menu entry.
     read_capability = "view_maintenance"
@@ -383,6 +397,14 @@ class MaintenanceScheduleViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             )
             any_open = MaintenanceVisit.objects.filter(schedule=OuterRef("pk"), status__in=open_states)
             qs = qs.filter(Exists(mine) | (Q(assigned_to_id=who) & ~Exists(any_open)))
+        if self.request.method in SAFE_METHODS:
+            # Read together, not visit by visit. Only for a read: whatever is
+            # changed is read back fresh (common/read_once.py).
+            qs = qs.select_related("device__project").prefetch_related(None).prefetch_related(
+                "vendors", "device__project_scope_items__project",
+                Prefetch("visits", queryset=_visits_to_read(MaintenanceVisit.objects.all())),
+                Prefetch("part_requests", queryset=_parts_to_read()),
+            )
         return qs
 
     def perform_create(self, serializer):
@@ -605,6 +627,14 @@ class MaintenanceVisitViewSet(viewsets.ModelViewSet):
     # schedule__device: every visit an asset has had, for its page.
     filterset_fields = ["schedule", "status", "assigned_to", "schedule__device"]
     ordering_fields = ["due_date", "created_at", "started_at"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.method in SAFE_METHODS:
+            qs = _visits_to_read(qs.prefetch_related(None)).prefetch_related(
+                Prefetch("schedule__part_requests", queryset=_parts_to_read()),
+            )
+        return qs
 
     def perform_destroy(self, instance):
         raise drf_serializers.ValidationError(
