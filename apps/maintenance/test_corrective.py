@@ -333,12 +333,14 @@ def test_the_clients_are_told_what_may_be_done(fault):
 @pytest.mark.django_db
 def test_a_ticket_no_longer_carries_its_own_copy_of_the_work(fault):
     """Assigning on the ticket is what let one repair hold two assignees."""
-    r = _client(fault["office"]).post(
-        f"/api/tickets/{fault['ticket'].id}/assign/",
-        {"assigned_to": str(fault["tech"].id)}, format="json",
-    )
-    assert r.status_code == 409, r.content
-    assert "maintenance job" in str(r.data["detail"])
+    for step, body in {
+        "assign": {"assigned_to": str(fault["tech"].id)},
+        "transition": {"status": "closed"},
+        "review": {"action": "approve"},
+    }.items():
+        r = _client(fault["office"]).post(f"/api/tickets/{fault['ticket'].id}/{step}/", body, format="json")
+        assert r.status_code == 409, (step, r.content)
+        assert "maintenance job" in str(r.data["detail"])
 
 
 @pytest.mark.django_db

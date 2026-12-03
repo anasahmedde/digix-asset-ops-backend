@@ -196,11 +196,17 @@ class TechnicianCanCreate(BasePermission):
     """Tickets and maintenance: anyone who may work them may write; the
     object-level rules inside each action say which record."""
 
+    # A vendor login does the work on tickets given to its supplier. It never
+    # raises or edits one, and it writes nothing in the maintenance register.
+    VENDOR_ACTIONS = ("transition", "submit_completion", "ticket_comments")
+
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
         if request.method in SAFE_METHODS:
             return True
+        if _role(request.user) in VENDOR_ROLES and not request.user.is_superuser:
+            return getattr(view, "action", None) in self.VENDOR_ACTIONS
         return can_any(
             request.user, "work_tickets", "raise_ticket", "assign_ticket",
             "work_maintenance", "manage_maintenance",

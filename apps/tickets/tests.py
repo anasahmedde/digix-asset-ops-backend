@@ -12,7 +12,7 @@ from apps.tickets.models import Ticket, TicketIssueType, add_business_days
 from apps.tickets.tasks import escalate_overdue_tickets
 
 
-def _about(device=True):
+def _about(device=True, asset="TKT-ABOUT-1"):
     """What a ticket is about, for tests that are about something else.
 
     The API requires an asset, a category and a priority on every new
@@ -28,10 +28,21 @@ def _about(device=True):
     if not device:
         return basics
     dev, _ = Device.objects.get_or_create(
-        asset_code="TKT-ABOUT-1",
-        defaults={"serial_number": "TKT-ABOUT-SN-1", "status": Device.Status.ACTIVE},
+        asset_code=asset,
+        defaults={"serial_number": f"SN-{asset}", "status": Device.Status.ACTIVE},
     )
     return {"device": str(dev.id), **basics}
+
+
+def _own_steps(reporter, **kw):
+    """The id of a ticket that carries its own steps.
+
+    A ticket raised on an asset opens a maintenance job, and assigning,
+    starting, reviewing and closing happen there (apps/maintenance/
+    test_corrective.py). The ticket's own steps are for one with no job:
+    those raised before the register took the work over.
+    """
+    return str(Ticket.objects.create(**{"title": "Older ticket", "reported_by": reporter, **kw}).pk)
 
 
 def _client(user):
@@ -65,20 +76,27 @@ def test_issue_types_seeded():
 
 @pytest.mark.django_db
 def test_occurrence_and_sla(people):
+    """The same asset can fail again once the first fault is closed, and the
+    second report counts as its second; while the first is open it is refused."""
     from apps.assets.models import Brand, Device, DeviceModel
 
     model = DeviceModel.objects.create(brand=Brand.objects.create(name="WFB"), name="WF-55")
     device = Device.objects.create(device_model=model, serial_number="WF-SN-1", status=Device.Status.ACTIVE)
 
     c = _client(people["marketing"])
-    ids = []
-    for i in range(2):
-        r = c.post("/api/tickets/", {**_about(), "title": f"t{i}", "priority": "critical", "device": str(device.id)}, format="json")
-        assert r.status_code == 201, r.content
-        ids.append(r.json())
-    assert ids[0]["occurrence"] == 1 and ids[1]["occurrence"] == 2
+    body = {**_about(), "title": "dark", "priority": "critical", "device": str(device.id)}
+    first = c.post("/api/tickets/", body, format="json")
+    assert first.status_code == 201, first.content
+    again = c.post("/api/tickets/", body, format="json")
+    assert again.status_code == 400 and first.json()["ticket_number"] in str(again.json()["device"])
+
+    t = Ticket.objects.get(pk=first.json()["id"])
+    t.status = Ticket.Status.CLOSED
+    t.save()
+    second = c.post("/api/tickets/", body, format="json")
+    assert second.status_code == 201, second.content
+    assert first.json()["occurrence"] == 1 and second.json()["occurrence"] == 2
     # critical SLA = 4h
-    t = Ticket.objects.get(pk=ids[0]["id"])
     assert t.response_due_at and abs((t.response_due_at - t.created_at) - timedelta(hours=4)) < timedelta(minutes=1)
 
 
@@ -88,8 +106,7 @@ def test_assignment_is_operations_only(people):
     r = c_mkt.post("/api/tickets/", {**_about(), "title": "no self-assign", "assigned_to": str(people["tech"].id)}, format="json")
     assert r.status_code == 400  # marketing cannot assign at creation
 
-    r = c_mkt.post("/api/tickets/", {**_about(), "title": "raise only"}, format="json")
-    tid = r.json()["id"]
+    tid = _own_steps(people["marketing"])
     r = c_mkt.post(f"/api/tickets/{tid}/assign/", {"assigned_to": str(people["tech"].id)}, format="json")
     assert r.status_code == 403
 
@@ -144,8 +161,8 @@ def test_full_meeting_workflow(people):
     ops, mkt, tech = people["ops"], people["marketing"], people["tech"]
     c_ops, c_mkt, c_tech = _client(ops), _client(mkt), _client(tech)
 
-    # Marketing raises; Operations assigns.
-    tid = c_mkt.post("/api/tickets/", {**_about(), "title": "screen down", "priority": "high"}, format="json").json()["id"]
+    # Marketing raised it; Operations assigns.
+    tid = _own_steps(mkt, title="screen down", priority="high")
     assert c_ops.post(f"/api/tickets/{tid}/assign/", {"assigned_to": str(tech.id)}, format="json").status_code == 200
 
     # Technician visits and starts work.
@@ -188,7 +205,7 @@ def test_client_decline_goes_on_hold_then_closable(people):
     ops, mkt, tech = people["ops"], people["marketing"], people["tech"]
     c_ops, c_mkt, c_tech = _client(ops), _client(mkt), _client(tech)
 
-    tid = c_mkt.post("/api/tickets/", {**_about(), "title": "declined path"}, format="json").json()["id"]
+    tid = _own_steps(mkt)
     c_ops.post(f"/api/tickets/{tid}/assign/", {"assigned_to": str(tech.id)}, format="json")
     c_tech.post(f"/api/tickets/{tid}/transition/", {"status": "in_progress"}, format="json")
     c_tech.post(f"/api/tickets/{tid}/transition/", {"status": "pending_ops_approval", "notes": "needs parts"}, format="json")
@@ -235,10 +252,8 @@ def test_technician_sees_only_own_tickets(people):
     ops, mkt, tech = people["ops"], people["marketing"], people["tech"]
     other = User.objects.create_user(username="wf-tech2", password="x", role="technician")
 
-    c_mkt = _client(mkt)
-    mine = c_mkt.post("/api/tickets/", {**_about(), "title": "for tech"}, format="json").json()["id"]
-    theirs = c_mkt.post("/api/tickets/", {**_about(), "title": "for other"}, format="json").json()["id"]
-    c_ops = _client(ops)
+    mine, theirs = _own_steps(mkt, title="for tech"), _own_steps(mkt, title="for other")
+    c_ops, c_mkt = _client(ops), _client(mkt)
     c_ops.post(f"/api/tickets/{mine}/assign/", {"assigned_to": str(tech.id)}, format="json")
     c_ops.post(f"/api/tickets/{theirs}/assign/", {"assigned_to": str(other.id)}, format="json")
 
@@ -489,7 +504,7 @@ def test_due_date_auto_set_per_priority(people):
         "low": add_business_days(now.date(), 10),
     }
     for priority, expected in expectations.items():
-        r = c.post("/api/tickets/", {**_about(), "title": f"sla {priority}", "priority": priority}, format="json")
+        r = c.post("/api/tickets/", {**_about(asset=f"TKT-{priority}"), "title": f"sla {priority}", "priority": priority}, format="json")
         assert r.status_code == 201, r.content
         t = Ticket.objects.get(pk=r.json()["id"])
         assert t.due_date == expected, priority
@@ -517,9 +532,9 @@ def test_add_business_days_skips_weekends():
 
 
 def _closed_ticket(people):
-    """Marketing raises, Operations closes — returns the ticket id."""
-    c_mkt, c_ops = _client(people["marketing"]), _client(people["ops"])
-    tid = c_mkt.post("/api/tickets/", {**_about(), "title": "close me"}, format="json").json()["id"]
+    """Marketing raised it, Operations closes — returns the ticket id."""
+    c_ops = _client(people["ops"])
+    tid = _own_steps(people["marketing"])
     r = c_ops.post(f"/api/tickets/{tid}/transition/", {"status": "closed"}, format="json")
     assert r.status_code == 200, r.content
     return tid
@@ -641,8 +656,8 @@ def test_migration_backfills_closed_at_from_updated_at(people):
 
 @pytest.mark.django_db
 def test_reopen_denied_for_technician(people):
-    c_mkt, c_ops = _client(people["marketing"]), _client(people["ops"])
-    tid = c_mkt.post("/api/tickets/", {**_about(), "title": "close me"}, format="json").json()["id"]
+    c_ops = _client(people["ops"])
+    tid = _own_steps(people["marketing"])
     # Assign the technician so the ticket stays visible to them, then close.
     c_ops.post(f"/api/tickets/{tid}/assign/", {"assigned_to": str(people["tech"].id)}, format="json")
     assert c_ops.post(f"/api/tickets/{tid}/transition/", {"status": "closed"}, format="json").status_code == 200
@@ -740,6 +755,18 @@ def test_explicit_billability_overrides_defaults(people, warranty_device):
     assert r.json()["charge_to"] == "client"
 
 
+def _work_is_done(ticket_id, people):
+    """The technician attends the ticket's job and Operations accepts it."""
+    from apps.maintenance.models import MaintenanceSchedule
+    from apps.maintenance.test_corrective import _to_review
+
+    job = MaintenanceSchedule.objects.get(ticket_id=ticket_id)
+    visit = _to_review({"job": job, "tech": people["tech"], "office": people["ops"]})
+    r = _client(people["ops"]).post(f"/api/maintenance/visits/{visit.id}/review/", {"decision": "accepted"}, format="json")
+    assert r.status_code == 200, r.content
+    assert Ticket.objects.get(pk=ticket_id).status == "closed"
+
+
 def test_work_under_cover_leaves_the_warranty_status_alone(people, warranty_device):
     """A claim is tracked on the claim; the cover itself is not moved.
 
@@ -758,9 +785,7 @@ def test_work_under_cover_leaves_the_warranty_status_alone(people, warranty_devi
     warranty.refresh_from_db()
     assert warranty.status == Warranty.Status.ACTIVE
 
-    ticket_id = r.json()["id"]
-    close = c.post(f"/api/tickets/{ticket_id}/transition/", {"status": "closed"}, format="json")
-    assert close.status_code == 200, close.content
+    _work_is_done(r.json()["id"], people)
     warranty.refresh_from_db()
     assert warranty.status == Warranty.Status.ACTIVE
 
@@ -815,23 +840,17 @@ def test_device_filter_rejects_malformed_uuid(people):
     assert r.status_code == 400
 
 
-def test_reopening_a_claim_still_leaves_the_warranty_alone(people, warranty_device):
-    """Closing and reopening a claim moves the claim, never the cover."""
+def test_claiming_again_still_leaves_the_warranty_alone(people, warranty_device):
+    """A fault that comes back is a second claim on the same cover."""
     from apps.warranties.models import Warranty
 
     warranty = _make_warranty(warranty_device)
     c = _client(people["ops"])
-    ticket_id = c.post("/api/tickets/", {**_about(), 
-        "title": "Claim cycle", "category": "repair",
-        "device": str(warranty_device.pk),
-    }, format="json").json()["id"]
-    c.post(f"/api/tickets/{ticket_id}/transition/", {"status": "closed"}, format="json")
-    warranty.refresh_from_db()
-    assert warranty.status == Warranty.Status.ACTIVE
-    r = c.post(f"/api/tickets/{ticket_id}/transition/", {
-        "status": "in_progress", "notes": "closed by mistake",
-    }, format="json")
-    assert r.status_code == 200, r.content
+    claim = {**_about(), "title": "Claim cycle", "category": "repair", "device": str(warranty_device.pk)}
+    _work_is_done(c.post("/api/tickets/", claim, format="json").json()["id"], people)
+    r = c.post("/api/tickets/", claim, format="json")
+    assert r.status_code == 201, r.content
+    assert r.json()["warranty"] == str(warranty.pk)
     warranty.refresh_from_db()
     assert warranty.status == Warranty.Status.ACTIVE
 
@@ -1024,7 +1043,7 @@ def vendor_setup(db, people):
     vendor_none = User.objects.create_user(username="wf-vendor-none", password="x", role="vendor")
 
     c_mkt, c_ops = _client(people["marketing"]), _client(people["ops"])
-    assigned_id = c_mkt.post("/api/tickets/", {**_about(), "title": "vendor job"}, format="json").json()["id"]
+    assigned_id = _own_steps(people["marketing"], title="vendor job")
     r = c_ops.post(f"/api/tickets/{assigned_id}/assign/", {"assigned_vendor": str(supplier_a.id)}, format="json")
     assert r.status_code == 200, r.content
     other_id = c_mkt.post("/api/tickets/", {**_about(), "title": "internal job"}, format="json").json()["id"]
@@ -1087,6 +1106,9 @@ def test_vendor_cannot_create_or_edit_tickets(vendor_setup):
     assert c.post("/api/tickets/", {**_about(), "title": "vendor raised"}, format="json").status_code == 403
     r = c.patch(f"/api/tickets/{vendor_setup['assigned_id']}/", {"title": "renamed"}, format="json")
     assert r.status_code == 403
+    # Nor does it write in the maintenance register.
+    for path in ("schedules", "records", "record-photos"):
+        assert c.post(f"/api/maintenance/{path}/", {}, format="json").status_code == 403, path
 
 
 @pytest.mark.django_db
