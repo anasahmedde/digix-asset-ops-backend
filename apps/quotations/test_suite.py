@@ -105,12 +105,13 @@ def test_suite_go_ahead_makes_quotation_project_and_one_asset_per_product_unit(f
     assert q.total_amount == Decimal("542800.00") and q.tax_included
     assert q.items.get(description="GST 18% (Suite)").unit_price == Decimal("82800.00")
     assert q.client_po_number == "PO-UNI-001" and q.client_po_amount == Decimal("542800.00")
-    # Finance finds it drafted, as for any accepted quotation: the whole value, GST in it.
-    inv = q.invoices.get()
-    assert (inv.amount, inv.tax_amount, inv.total_amount) == (Decimal("542800.00"), 0, Decimal("542800.00"))
-    assert inv.description == "Full quotation value incl. GST"
+    # No invoice yet: the full one waits until Sales closes the job in Suite (8-Dec-2026); advances may come first.
+    assert not q.invoices.exists()
     billing = suite_billing(q)
-    assert (billing["quoted"], billing["po_left"], billing["tax_included"]) == (Decimal("542800.00"), 0, True)
+    assert (billing["quoted"], billing["po_left"], billing["tax_included"], billing["final_open"]) == (
+        Decimal("542800.00"), Decimal("542800.00"), True, False)
+    from apps.finance.ledger import final_invoice_refusal
+    assert final_invoice_refusal(q, Decimal("542800.00")) and final_invoice_refusal(q, Decimal("100000")) is None
     assert not ProjectBOMLine.objects.filter(description__startswith="GST").exists()  # not something to build
 
     project = Project.objects.get(source_quotation=q)
@@ -333,6 +334,10 @@ def test_suite_project_waits_for_sales_then_completes_when_suite_closes_it(fake,
     sync_suite_jobs()
     project.refresh_from_db(); q.refresh_from_db()
     assert project.status == Project.Status.COMPLETED and q.suite_closed_at is not None
+    # Invoicing in full opens: Finance finds the draft for the whole value, GST in it.
+    inv = q.invoices.get()
+    assert (inv.amount, inv.tax_amount, inv.total_amount) == (q.total_amount, 0, q.total_amount)
+    assert inv.description == "Full quotation value incl. GST" and suite_billing(q)["final_open"]
     note = Notification.objects.get(recipient=manager, title__startswith="Sales approved")
     assert note.link == f"/projects?project={project.pk}"
 

@@ -115,6 +115,27 @@ def payable_orders():
     )
 
 
+def payable_work_orders():
+    """Work orders the company is committed to pay its vendor for: signed off, not cancelled. A vendor's
+    services are owed like a supplier's goods (they were left out of payables until 8-Dec-2026)."""
+    from apps.workorders.models import WorkOrder as WO
+
+    return (
+        WO.objects.filter(supplier__isnull=False, status__in=(
+            WO.Status.APPROVED, WO.Status.ISSUED, WO.Status.IN_PROGRESS,
+            WO.Status.PARTIALLY_DELIVERED, WO.Status.DELIVERED, WO.Status.COMPLETED,
+        ))
+        .select_related("supplier", "payment_terms", "project")
+        .prefetch_related("payments", "invoices")
+    )
+
+
+def wo_due_date(wo):
+    """When the vendor is to be paid: its terms from when it was ordered (or issued)."""
+    start = wo.order_date or (timezone.localtime(wo.issued_at).date() if wo.issued_at else timezone.localtime(wo.created_at).date())
+    return start + timedelta(days=wo.payment_terms.days if wo.payment_terms_id else 0)
+
+
 def po_projects(po) -> list[dict]:
     """The projects an order buys for: the requirement a line covers, or the
     asset a line's goods went into (read the same way as the order's purpose)."""
@@ -161,6 +182,23 @@ def payables(today=None) -> list[dict]:
             purpose="" if projects else describe_purpose(po)["label"],
             invoiced=money(sum((i.total_amount for i in bills), ZERO)),
             invoices=[_invoice_line(i) for i in sorted(bills, key=lambda i: i.issue_date)],
+            kind="purchase_order",
+        )
+        rows.append(row)
+    for wo in payable_work_orders():
+        row = _row(wo.total_amount, wo.payments.all(), wo_due_date(wo), today)
+        bills = [i for i in wo.invoices.all() if i.status != Invoice.Status.CANCELLED]
+        row.update(
+            id=str(wo.id), kind="work_order", number=wo.wo_number, party=wo.supplier.name, party_id=str(wo.supplier_id),
+            currency=wo.currency, status=wo.status, status_display=f"Work order · {wo.get_status_display()}",
+            date=wo.order_date or timezone.localtime(wo.created_at).date(),
+            due_date_set=False,
+            terms=wo.payment_terms.name if wo.payment_terms_id else wo.payment_terms_note,
+            terms_days=wo.payment_terms.days if wo.payment_terms_id else 0,
+            projects=[{"id": str(wo.project_id), "name": wo.project.name}] if wo.project_id else [],
+            purpose="" if wo.project_id else wo.get_order_type_display(),
+            invoiced=money(sum((i.total_amount for i in bills), ZERO)),
+            invoices=[_invoice_line(i) for i in sorted(bills, key=lambda i: i.issue_date)],
         )
         rows.append(row)
     return rows
@@ -190,12 +228,35 @@ def quotation_billing(quotation, exclude=None) -> dict:
     po = quotation.client_po_amount
     return {
         "quoted": total, "invoiced": invoiced, "received": received, "tax_included": quotation.tax_included,
+        # A Suite job's final invoice waits until Sales closes the job in Suite; advances may come first.
+        "final_open": final_invoice_open(quotation),
         "to_invoice": max(total - invoiced, ZERO), "invoices": len(invoices),
         # The client's PO, and how much of it is not invoiced yet.
         "client_po_number": quotation.client_po_number, "client_po_date": quotation.client_po_date,
         "client_po_amount": money(po) if po is not None else None,
         "po_left": max(money(po) - invoiced, ZERO) if po is not None else None,
     }
+
+
+def final_invoice_open(quotation) -> bool:
+    """Whether the invoice that bills the rest of a quotation may be raised.
+
+    For a job from Suite only once Sales has closed it there (the user's rule,
+    8-Dec-2026: invoicing opens when Sales completes the project). Advances, for
+    less than what is left to invoice, may be raised before. A quotation made in
+    Asset Management itself has no Suite job and is not held back."""
+    return not quotation.suite_record_id or quotation.suite_closed_at is not None
+
+
+def final_invoice_refusal(quotation, amount, exclude=None) -> str | None:
+    """Why this invoice may not be raised or approved yet, or None."""
+    if amount is None or final_invoice_open(quotation):
+        return None
+    left = quotation_billing(quotation, exclude=exclude)["to_invoice"]
+    if Decimal(amount) >= left:
+        return ("The final invoice opens once Sales closes this job in Suite. "
+                f"An advance of less than {quotation.currency} {left:,.2f} may be raised now.")
+    return None
 
 
 def draft_full_invoice(quotation, user=None):
@@ -212,6 +273,23 @@ def draft_full_invoice(quotation, user=None):
         currency=quotation.currency, description="Full quotation value incl. GST" if quotation.tax_included else "Full quotation value",
         amount=quotation.total_amount,
         tax_amount=ZERO, total_amount=quotation.total_amount, issue_date=today, due_date=today + timedelta(days=30),
+        created_by=user,
+    )
+
+
+def draft_rest_invoice(quotation, user=None):
+    """When Sales closes a Suite job: the draft invoice for what is still to
+    invoice — all of it, or what advances have left. Nothing when it is billed."""
+    left = quotation_billing(quotation)["to_invoice"]
+    if left <= 0:
+        return None
+    today = timezone.localdate()
+    whole = left == money(quotation.total_amount)
+    return Invoice.objects.create(
+        invoice_type=Invoice.InvoiceType.RECEIVABLE, quotation=quotation, client=quotation.client,
+        currency=quotation.currency,
+        description=("Full quotation value" if whole else "Final invoice") + (" incl. GST" if quotation.tax_included else ""),
+        amount=left, tax_amount=ZERO, total_amount=left, issue_date=today, due_date=today + timedelta(days=30),
         created_by=user,
     )
 
@@ -245,6 +323,38 @@ def receivables(today=None) -> list[dict]:
             quote_number=q.quote_number if q else None,
             client_po_number=q.client_po_number if q else "",
             projects=[{"id": str(p.pk), "name": p.name} for p in q.spawned_projects.all()] if q else [],
+        )
+        rows.append(row)
+    rows += not_invoiced_rows(today)
+    return rows
+
+
+def not_invoiced_rows(today=None) -> list[dict]:
+    """An approved quotation is owed in full from its Go-Ahead (the user's
+    rule, 8-Dec-2026), not only once invoiced: the part no approved invoice
+    bills yet is a receivable row of its own, with nothing paid against it and
+    no due date. Raising and approving its invoices moves the value onto them."""
+    from apps.quotations.models import Quotation
+
+    today = today or timezone.localdate()
+    rows = []
+    accepted = (Quotation.objects.filter(status=Quotation.Status.ACCEPTED)
+                .select_related("client").prefetch_related("invoices", "spawned_projects"))
+    for q in accepted:
+        billed = sum((i.amount for i in q.invoices.all()
+                      if i.status not in (Invoice.Status.DRAFT, Invoice.Status.CANCELLED)), ZERO)
+        left = max(money(q.total_amount) - money(billed), ZERO)
+        if left <= 0:
+            continue
+        row = _row(left, [], None, today)
+        row.update(
+            id=f"quotation-{q.pk}", number=q.quote_number, party=q.client.name if q.client_id else (q.suite_client_name or ""),
+            party_id=str(q.client_id) if q.client_id else None,
+            currency=q.currency, status="not_invoiced", status_display="Approved · not invoiced yet",
+            date=timezone.localtime(q.accepted_at).date() if q.accepted_at else None, due_date_set=True, terms="",
+            description="Not invoiced yet", not_invoiced=True,
+            quotation=str(q.pk), quote_number=q.quote_number, client_po_number=q.client_po_number,
+            projects=[{"id": str(p.pk), "name": p.name} for p in q.spawned_projects.all()],
         )
         rows.append(row)
     return rows

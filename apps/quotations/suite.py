@@ -252,7 +252,6 @@ def jobs() -> list[dict]:
 def create_project(record_id: str, client, user):
     """Make the quotation, project and assets for one Suite job."""
     from apps.assets.models import Device
-    from apps.finance.ledger import draft_full_invoice
     from apps.notifications import service as notices
     from apps.teams import activity as project_log
     from apps.teams.models import BOMAllocation, Project, ProjectBOMLine
@@ -320,7 +319,7 @@ def create_project(record_id: str, client, user):
             QuotationItem.objects.create(quotation=quotation, description=f"GST {job['gst_pct']}% (Suite)",
                                          quantity=1, unit_price=job["gst"])
         quotation.recalc_total()
-        draft_full_invoice(quotation, user)
+        # The full-value invoice draft waits until Sales closes the job in Suite (tasks.sync_suite_stages).
         project_log.log(project, "created", (
             f"Created from DIGIX Suite {refs} with {len(assets)} asset{'s' if len(assets) != 1 else ''}"
         ), user=user)

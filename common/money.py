@@ -18,6 +18,8 @@ MONEY_FIELDS = frozenset({
     "estimated_cost", "labour_cost", "material_cost", "overhead_cost",
     "paid_amount", "balance", "balance_due", "margin", "selling_price",
     "last_unit_price", "latest_cost",
+    # A project cost line's rate as it turned out (it reached Marketing, 8-Dec-2026).
+    "actual_unit_cost",
     "declared_value", "insured_value", "rate", "value",
     # Found leaking during the organogram walkthrough: a repair's cost
     # reached technicians through the maintenance record and the ticket,

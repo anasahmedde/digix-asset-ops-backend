@@ -4,7 +4,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
-from common.money import HidesMoney
+from common.money import HidesMoney, viewer_sees_prices
 
 from apps.sites.models import Site
 from apps.suppliers.models import Supplier
@@ -1303,7 +1303,9 @@ class ProductionStepSerializer(HidesMoney, serializers.ModelSerializer):
         inspector = o.inspected_by
         return {
             "id": str(o.pk), "wo_number": o.wo_number, "status": o.status,
-            "status_display": o.get_status_display(), "amount": o.total_amount,
+            # The nested order is not reached by HidesMoney: its amount is blanked here.
+            "status_display": o.get_status_display(),
+            "amount": o.total_amount if viewer_sees_prices(self.context, self.money_capability) else None,
             "supplier_name": o.supplier.name if o.supplier_id else None,
             "delivered_at": o.delivered_at,
             "inspected_by_name": (inspector.get_full_name() or inspector.username) if inspector else None,

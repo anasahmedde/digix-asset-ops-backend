@@ -293,7 +293,8 @@ class MaintenanceRecordPhotoSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "taken_by", "created_at"]
 
 
-class MaintenancePurchaseSerializer(serializers.ModelSerializer):
+# HidesMoney: listed on its own (/purchases/) it showed what was paid to people without the price right (8-Dec-2026).
+class MaintenancePurchaseSerializer(HidesMoney, serializers.ModelSerializer):
     """A cost of the visit the technician paid: a part bought on site (what,
     how many, the receipt and a photo), or travel, labour, hire or another
     expense (what, what it came to, and the receipt where there is one)."""

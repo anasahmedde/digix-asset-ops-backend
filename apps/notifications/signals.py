@@ -348,7 +348,7 @@ def handle_ticket_notifications(sender, instance: Ticket, created: bool, **kwarg
     if instance.assigned_to_id and (created or prev_assigned != instance.assigned_to_id):
         # Assigned through its corrective job: that job already said so.
         if not getattr(instance, "_assigned_via_job", False):
-            _create_ticket_assignment_notification(instance)
+            _create_ticket_assignment_notification(instance, created)
 
     # A new ticket always reaches whoever hands tickets out. Unassigned, it
     # waits on them. On an asset with its own technician the job opened with
@@ -364,7 +364,7 @@ def handle_ticket_notifications(sender, instance: Ticket, created: bool, **kwarg
                 "assign_ticket", exclude=[instance.reported_by_id], kind=Notification.Type.TICKET_UPDATE,
                 title=f"New ticket awaiting assignment: {instance.ticket_number}",
                 message=about, link=f"/tickets?open={instance.pk}", ref=f"ticket-assign:{instance.pk}",
-                ticket=instance, email=False, data=_build_ticket_data(instance),
+                ticket=instance, email=False, data=_build_ticket_data(instance, True),
             )
         else:
             tell(
@@ -372,7 +372,7 @@ def handle_ticket_notifications(sender, instance: Ticket, created: bool, **kwarg
                 kind=Notification.Type.TICKET_UPDATE,
                 title=f"New ticket {instance.ticket_number} — with {who(instance.assigned_to)}",
                 message=about, link=f"/tickets?open={instance.pk}",
-                ticket=instance, data=_build_ticket_data(instance),
+                ticket=instance, data=_build_ticket_data(instance, True),
             )
     if not created and instance.assigned_to_id and prev_assigned != instance.assigned_to_id:
         from .service import resolve
@@ -387,6 +387,7 @@ def handle_ticket_notifications(sender, instance: Ticket, created: bool, **kwarg
             kind=Notification.Type.TICKET_ASSIGNED,
             title=f"Ticket assigned to your company: {instance.ticket_number}",
             message=instance.title, link=f"/tickets?open={instance.pk}", ticket=instance, email=True,
+            data=_build_ticket_data(instance, created),
         )
 
     if not created and prev_status != instance.status:
@@ -424,9 +425,11 @@ def handle_ticket_notifications(sender, instance: Ticket, created: bool, **kwarg
             _create_ticket_status_notification(instance)
 
 
-def _build_ticket_data(ticket: Ticket):
+def _build_ticket_data(ticket: Ticket, new: bool = False):
     data = {
         "ticket_id": str(ticket.id),
+        # Sent when the ticket was raised: the web app shows it as a pop-up with the ticket's contents.
+        **({"new_ticket": True} if new else {}),
         "priority": ticket.priority,
         "status": ticket.status,
         "category": ticket.category,
@@ -439,7 +442,7 @@ def _build_ticket_data(ticket: Ticket):
     return data
 
 
-def _create_ticket_assignment_notification(ticket: Ticket):
+def _create_ticket_assignment_notification(ticket: Ticket, new: bool = False):
     title = f"Ticket assigned: {ticket.title}"
     message = (
         f"You have been assigned ticket #{str(ticket.id)[:8]}. "
@@ -455,7 +458,7 @@ def _create_ticket_assignment_notification(ticket: Ticket):
         is_actionable=True,
         link=f"/tickets?open={ticket.pk}",
         ref=f"ticket-work:{ticket.pk}",
-        data=_build_ticket_data(ticket),
+        data=_build_ticket_data(ticket, new),
     )
     _push_ws(notif)
     notification_tasks.queue_notification_email(notif)

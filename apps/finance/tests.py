@@ -104,10 +104,12 @@ def test_a_quotation_is_invoiced_in_parts_and_each_part_is_a_receivable_once_app
     assert raise_invoice("7000.01").status_code == 400, "never more than the quotation"
     assert raise_invoice("7000").status_code == 201
 
-    # Each part counts once approved, against the quotation it bills.
+    # The approved quotation is owed in full (8-Dec-2026): the approved part as its invoice, the rest
+    # (a draft is not billed yet) as the quotation's own not-invoiced row.
     assert head.post(f"/api/finance/invoices/{inv['id']}/approve/").status_code == 200
     data = finance.get("/api/finance/receivables/").json()
-    assert [(r["number"], r["quote_number"], r["balance"]) for r in data["rows"]] == [(inv["invoice_number"], q.quote_number, 3000)]
+    assert sorted((r["number"], r["quote_number"], r["balance"], bool(r.get("not_invoiced"))) for r in data["rows"]) == sorted([
+        (inv["invoice_number"], q.quote_number, 3000, False), (q.quote_number, q.quote_number, 7000, True)])
     assert data["uninvoiced"] == {}, "all of it is invoiced, drafts included"
 
     seen = finance.get(f"/api/quotations/quotations/{q.id}/").json()["billing"]
@@ -265,3 +267,53 @@ def test_qa_18_nov_markup_pdfs_bad_amounts_due_dates_moved_payments_and_bad_filt
     assert admin.post("/api/finance/inventory/hold/", {"device": "abc", "held_as": "stock"}, format="json").status_code == 404
     for bad in ({"type": "assets", "client": "x"}, {"type": "visits", "date_from": "garbage"}, {"type": "assets", "warranty": "bogus"}):
         assert admin.get("/api/reports/generate/", bad).status_code == 400, bad
+
+
+@pytest.mark.django_db
+def test_work_orders_are_payables_paid_like_purchase_orders():
+    """A vendor's work order is owed like a supplier's purchase order (8-Dec-2026): it is listed in
+    payables once signed off, and paid against, never beyond what it is worth."""
+    from apps.workorders.models import WorkOrder
+
+    finance = _client(User.objects.create_user(username="fin-wo", password="x", role="finance"))
+    vendor = Supplier.objects.create(name="Install Crew Ltd")
+    wo = WorkOrder.objects.create(title="Installation labour", supplier=vendor, total_amount=Decimal("5000"))
+    assert not [r for r in finance.get("/api/finance/payables/").json()["rows"] if r["id"] == str(wo.pk)], "a draft is owed nothing"
+
+    wo.status = WorkOrder.Status.ISSUED
+    wo.save(update_fields=["status"])
+    row = next(r for r in finance.get("/api/finance/payables/").json()["rows"] if r["id"] == str(wo.pk))
+    assert (row["kind"], row["number"], row["party"], row["balance"]) == ("work_order", wo.wo_number, vendor.name, 5000)
+
+    pay = {"work_order": str(wo.pk), "amount": "2000", "payment_date": str(timezone.localdate()), "method": "bank_transfer"}
+    assert finance.post("/api/finance/payments/", pay, format="json").status_code == 201
+    assert finance.post("/api/finance/payments/", {**pay, "amount": "3000.01"}, format="json").status_code == 400
+    row = next(r for r in finance.get("/api/finance/payables/").json()["rows"] if r["id"] == str(wo.pk))
+    assert (row["paid"], row["balance"]) == (2000, 3000)
+
+
+def test_purchase_lists_hide_what_was_paid_without_the_price_right():
+    """Listed on their own, the maintenance and installation purchases showed their amounts to people
+    without the price right (Marketing, 8-Dec-2026)."""
+    from apps.maintenance.serializers import MaintenancePurchaseSerializer
+    from apps.sites.serializers import InstallationPurchaseSerializer
+    from common.money import MONEY_FIELDS, HidesMoney
+
+    assert issubclass(MaintenancePurchaseSerializer, HidesMoney) and issubclass(InstallationPurchaseSerializer, HidesMoney)
+    assert "actual_unit_cost" in MONEY_FIELDS
+
+
+def test_a_line_bought_above_plan_and_agreed_shows_both_figures():
+    """Execution sees what a component was planned at and what it cost, once it agreed to pay more (8-Dec-2026)."""
+    from types import SimpleNamespace as NS
+
+    from apps.procurement.models import PurchaseOrderItem
+    from apps.teams.views import _over_plan
+
+    item = NS(reference_unit_price=Decimal("5500"), unit_price=Decimal("6000"), purchase_order=NS(po_number="PO-2026-00052"),
+              VarianceStatus=PurchaseOrderItem.VarianceStatus, variance_status=PurchaseOrderItem.VarianceStatus.APPROVED)
+    got = _over_plan(item, 50)
+    assert (got["planned_total"], got["actual_total"], got["over_pct"]) == (Decimal("275000"), Decimal("300000"), 9.1)
+    item.variance_status = PurchaseOrderItem.VarianceStatus.PENDING
+    assert _over_plan(item, 50) is None, "not agreed yet: still in Prices waiting on you"
+    assert _over_plan(None, 1) is None

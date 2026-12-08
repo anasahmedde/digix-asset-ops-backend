@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from apps.clients.models import Client
 from common.geo import Coordinate
+from common.money import HidesMoney
 
 from .models import (
     DeviceInstallation,
@@ -17,7 +18,8 @@ from .models import (
 )
 
 
-class InstallationPurchaseSerializer(serializers.ModelSerializer):
+# HidesMoney: listed on its own (/installation-purchases/) it showed what was paid to people without the price right (8-Dec-2026).
+class InstallationPurchaseSerializer(HidesMoney, serializers.ModelSerializer):
     """A cost of the installation the crew paid: a part bought on site (what,
     how many, the receipt and a photo), or travel, labour, hire or another
     expense (what it came to, and the receipt where there is one)."""

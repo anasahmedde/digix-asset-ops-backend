@@ -44,6 +44,10 @@ class Invoice(TimeStampedModel):
     purchase_order = models.ForeignKey(
         "procurement.PurchaseOrder", on_delete=models.SET_NULL, null=True, blank=True, related_name="invoices"
     )
+    # Or the work order it bills: a vendor's services are payable like goods.
+    work_order = models.ForeignKey(
+        "workorders.WorkOrder", on_delete=models.SET_NULL, null=True, blank=True, related_name="invoices"
+    )
     # The supplier's own number for their invoice, as printed on it.
     reference = models.CharField(max_length=100, blank=True)
     # The accepted quotation this invoice bills. A client is invoiced for
@@ -89,8 +93,8 @@ class Invoice(TimeStampedModel):
 
 
 class Payment(TimeStampedModel):
-    """Money that moved against an invoice (received from a client) or a
-    purchase order (paid to a supplier). One ledger for both sides, so the
+    """Money that moved against an invoice (received from a client), a
+    purchase order (paid to a supplier) or a work order (paid to a vendor). One ledger for both sides, so the
     Financial dashboard adds up one table."""
 
     class Kind(models.TextChoices):
@@ -110,6 +114,10 @@ class Payment(TimeStampedModel):
     purchase_order = models.ForeignKey(
         "procurement.PurchaseOrder", on_delete=models.CASCADE, null=True, blank=True, related_name="payments"
     )
+    # Paid to a vendor for a work order (services), as a purchase order is for goods.
+    work_order = models.ForeignKey(
+        "workorders.WorkOrder", on_delete=models.CASCADE, null=True, blank=True, related_name="payments"
+    )
     kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.PAYMENT)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     payment_date = models.DateField()
@@ -126,12 +134,14 @@ class Payment(TimeStampedModel):
             models.CheckConstraint(
                 name="payment_against_one_document",
                 condition=(
-                    models.Q(invoice__isnull=False, purchase_order__isnull=True)
-                    | models.Q(invoice__isnull=True, purchase_order__isnull=False)
+                    models.Q(invoice__isnull=False, purchase_order__isnull=True, work_order__isnull=True)
+                    | models.Q(invoice__isnull=True, purchase_order__isnull=False, work_order__isnull=True)
+                    | models.Q(invoice__isnull=True, purchase_order__isnull=True, work_order__isnull=False)
                 ),
             ),
         ]
 
     def __str__(self):
-        against = self.invoice.invoice_number if self.invoice_id else self.purchase_order.po_number
+        against = (self.invoice.invoice_number if self.invoice_id
+                   else self.purchase_order.po_number if self.purchase_order_id else self.work_order.wo_number)
         return f"Payment {self.amount} for {against}"

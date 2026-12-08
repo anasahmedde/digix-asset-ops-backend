@@ -21,14 +21,14 @@ class InvoiceViewSet(viewsets.ModelViewSet):
     action_capabilities = {"approve": "approve_invoice", "print_pdf": "view_finance"}
     queryset = (
         Invoice.objects.select_related(
-            "client", "supplier", "purchase_order", "quotation", "created_by", "approved_by"
+            "client", "supplier", "purchase_order", "work_order", "quotation", "created_by", "approved_by"
         )
         .prefetch_related("payments")
         .all()
     )
     serializer_class = InvoiceSerializer
     permission_classes = [IsAuthenticated, CapabilityGate]
-    filterset_fields = ["invoice_type", "status", "client", "supplier", "quotation", "purchase_order"]
+    filterset_fields = ["invoice_type", "status", "client", "supplier", "quotation", "purchase_order", "work_order"]
     search_fields = ["invoice_number", "reference"]
     ordering_fields = ["issue_date", "due_date", "total_amount"]
 
@@ -50,6 +50,12 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         invoice = self.get_object()
         if invoice.status != Invoice.Status.DRAFT:
             raise serializers.ValidationError({"detail": "Only a draft invoice is approved."})
+        if invoice.quotation_id:
+            from .ledger import final_invoice_refusal
+
+            refusal = final_invoice_refusal(invoice.quotation, invoice.amount, exclude=invoice)
+            if refusal:
+                raise serializers.ValidationError({"detail": refusal})
         invoice.status = Invoice.Status.APPROVED
         invoice.approved_by = request.user
         invoice.approved_at = timezone.now()
@@ -82,10 +88,10 @@ class InvoiceViewSet(viewsets.ModelViewSet):
 class PaymentViewSet(viewsets.ModelViewSet):
     read_capability = "view_finance"
     write_capability = "manage_finance"
-    queryset = Payment.objects.select_related("invoice", "purchase_order", "recorded_by").all()
+    queryset = Payment.objects.select_related("invoice", "purchase_order", "work_order", "recorded_by").all()
     serializer_class = PaymentSerializer
     permission_classes = [IsAuthenticated, CapabilityGate]
-    filterset_fields = ["invoice", "purchase_order", "method", "kind"]
+    filterset_fields = ["invoice", "purchase_order", "work_order", "method", "kind"]
     ordering_fields = ["payment_date"]
 
     @staticmethod

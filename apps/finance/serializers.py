@@ -17,19 +17,20 @@ class PaymentSerializer(HidesMoney, serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = [
-            "id", "invoice", "purchase_order", "kind", "amount", "payment_date",
+            "id", "invoice", "purchase_order", "work_order", "kind", "amount", "payment_date",
             "method", "reference", "notes",
             "recorded_by", "recorded_by_name", "created_at",
         ]
         read_only_fields = ["id", "recorded_by", "created_at"]
 
     def validate(self, attrs):
-        from .ledger import ZERO, payable_orders, po_discount, split_payments
+        from .ledger import ZERO, payable_orders, payable_work_orders, po_discount, split_payments
 
         invoice = attrs.get("invoice", getattr(self.instance, "invoice", None))
         order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))
-        if bool(invoice) == bool(order):
-            raise serializers.ValidationError({"detail": "A payment is made against one invoice or one purchase order."})
+        work = attrs.get("work_order", getattr(self.instance, "work_order", None))
+        if sum(map(bool, (invoice, order, work))) != 1:
+            raise serializers.ValidationError({"detail": "A payment is made against one invoice, one purchase order or one work order."})
         amount = attrs.get("amount", getattr(self.instance, "amount", None))
         if amount is None or amount <= 0:
             raise serializers.ValidationError({"amount": "Enter an amount above zero."})
@@ -39,6 +40,10 @@ class PaymentSerializer(HidesMoney, serializers.ModelSerializer):
             ):
                 raise serializers.ValidationError({"invoice": "Payments are received only against an approved client invoice."})
             total, others = invoice.total_amount, invoice.payments.all()
+        elif work:
+            if not payable_work_orders().filter(pk=work.pk).exists():
+                raise serializers.ValidationError({"work_order": "Only an approved work order is paid."})
+            total, others = work.total_amount, work.payments.all()
         else:
             if not payable_orders().filter(pk=order.pk).exists():
                 raise serializers.ValidationError({"purchase_order": "Only an approved purchase order is paid."})
@@ -58,6 +63,7 @@ class InvoiceSerializer(DateOrder, HidesMoney, serializers.ModelSerializer):
     approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True, default=None)
     quote_number = serializers.CharField(source="quotation.quote_number", read_only=True, default=None)
     po_number = serializers.CharField(source="purchase_order.po_number", read_only=True, default=None)
+    wo_number = serializers.CharField(source="work_order.wo_number", read_only=True, default=None)
     balance_due = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     payments = PaymentSerializer(many=True, read_only=True)
 
@@ -66,7 +72,7 @@ class InvoiceSerializer(DateOrder, HidesMoney, serializers.ModelSerializer):
         fields = [
             "id", "invoice_number", "invoice_type", "status", "currency",
             "client", "client_name", "supplier", "supplier_name",
-            "purchase_order", "po_number", "reference", "quotation", "quote_number", "description",
+            "purchase_order", "po_number", "work_order", "wo_number", "reference", "quotation", "quote_number", "description",
             "amount", "discount_amount", "tax_amount", "total_amount",
             "issue_date", "due_date", "paid_amount", "notes",
             "created_by", "approved_by", "approved_by_name", "approved_at",
@@ -86,16 +92,22 @@ class InvoiceSerializer(DateOrder, HidesMoney, serializers.ModelSerializer):
     def validate(self, attrs):
         attrs = super().validate(attrs)
         order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))
+        work = attrs.get("work_order", getattr(self.instance, "work_order", None))
+        if order is not None and work is not None:
+            raise serializers.ValidationError({"detail": "A supplier's invoice bills one purchase order or one work order, not both."})
         # A supplier's invoice is a record of their bill, not ours to approve,
         # so it can be corrected; a client invoice is fixed once approved.
-        if self.instance and self.instance.status != Invoice.Status.DRAFT and order is None:
+        if self.instance and self.instance.status != Invoice.Status.DRAFT and order is None and work is None:
             changed = set(attrs) - {"notes"}
             if changed:
                 raise serializers.ValidationError({"detail": "An approved invoice can no longer be changed; only its notes."})
         if self.instance is None:
             attrs.setdefault("invoice_type", Invoice.InvoiceType.RECEIVABLE)
-        if order is not None:
-            self._bill_order(order, attrs)
+        if order is not None or work is not None:
+            if order is not None:
+                self._bill_order(order, attrs)
+            else:
+                self._bill_work_order(work, attrs)
             amount = attrs.get("amount", getattr(self.instance, "amount", None))
             tax = attrs.get("tax_amount", getattr(self.instance, "tax_amount", None)) or Decimal("0")
             discount = attrs.get("discount_amount", getattr(self.instance, "discount_amount", None)) or Decimal("0")
@@ -145,12 +157,27 @@ class InvoiceSerializer(DateOrder, HidesMoney, serializers.ModelSerializer):
         if not (attrs.get("reference", getattr(self.instance, "reference", "")) or "").strip():
             raise serializers.ValidationError({"reference": "Enter the supplier's invoice number."})
 
+    def _bill_work_order(self, work, attrs):
+        """A vendor's invoice bills the work order it is entered against: that vendor, in its currency."""
+        from .ledger import payable_work_orders
+
+        if not payable_work_orders().filter(pk=work.pk).exists():
+            raise serializers.ValidationError({"work_order": "Invoices are entered only against an approved work order."})
+        if attrs.get("quotation"):
+            raise serializers.ValidationError({"detail": "An invoice bills a work order or a quotation, not both."})
+        attrs["invoice_type"] = Invoice.InvoiceType.PAYABLE
+        attrs["supplier"] = work.supplier
+        attrs["client"] = None
+        attrs["currency"] = work.currency
+        if not (attrs.get("reference", getattr(self.instance, "reference", "")) or "").strip():
+            raise serializers.ValidationError({"reference": "Enter the vendor's invoice number."})
+
     def _bill_quotation(self, quotation, attrs):
         """An invoice raised from a quotation bills its client, in its
         currency, and never more than is left of it to invoice."""
         from apps.quotations.models import Quotation
 
-        from .ledger import quotation_billing
+        from .ledger import final_invoice_refusal, quotation_billing
 
         if quotation.status != Quotation.Status.ACCEPTED:
             raise serializers.ValidationError({"quotation": "Invoices are raised only against an accepted quotation."})
@@ -162,6 +189,9 @@ class InvoiceSerializer(DateOrder, HidesMoney, serializers.ModelSerializer):
         if quotation.tax_included and Decimal(tax) > 0:
             raise serializers.ValidationError({"tax_amount": (
                 "This quotation's value already includes GST. Enter the amount including tax, with no tax on top.")})
+        refusal = final_invoice_refusal(quotation, amount, exclude=self.instance)
+        if refusal:
+            raise serializers.ValidationError({"amount": refusal})
         left = quotation_billing(quotation, exclude=self.instance)["to_invoice"]
         if amount is not None and Decimal(amount) > left:
             raise serializers.ValidationError({"amount": f"Only {quotation.currency} {left:,.2f} of this quotation is left to invoice."})

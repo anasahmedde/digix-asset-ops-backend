@@ -89,6 +89,22 @@ def _installations_for(devices):
     return out
 
 
+
+def _over_plan(item, quantity):
+    """A purchase order line that came in above what was planned and was agreed to in Execution:
+    the planned and the actual cost, per unit and for the line. None for anything else."""
+    if item is None or item.variance_status != item.VarianceStatus.APPROVED:
+        return None
+    planned, actual = item.reference_unit_price, item.unit_price
+    if planned is None or actual is None or actual <= planned:
+        return None
+    return {
+        "planned_unit": planned, "actual_unit": actual,
+        "planned_total": planned * quantity, "actual_total": actual * quantity,
+        "over_pct": round(float((actual - planned) / planned * 100), 1) if planned else None,
+        "po_number": item.purchase_order.po_number,
+    }
+
 class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
     # Reading this is a permission, not just a menu entry.
     read_capability = "view_projects"
@@ -393,6 +409,8 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
             )
         )
 
+        # A price above plan that Execution agreed to: both figures stay in sight (8-Dec-2026).
+        sees_costs = request.user.can("view_project_costs")
         assets = []
         totals = {"required": 0, "issued": 0, "outstanding": 0,
                   "awaiting_decision": 0, "to_procure": 0}
@@ -425,6 +443,7 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
                     "procurement_requested_at": device.procurement_requested_at,
                     "po_number": device.procurement_item.purchase_order.po_number if on_order else None,
                     "po_status": device.procurement_item.purchase_order.status if on_order else None,
+                    "price_over_plan": _over_plan(device.procurement_item, 1) if sees_costs and on_order else None,
                     "components": [],
                     "steps": [],
                     "route_complete": False,
@@ -452,6 +471,8 @@ class ProjectViewSet(RefusesSilentNoOps, viewsets.ModelViewSet):
                     totals["awaiting_decision"] += 1
                 elif component.fulfilment == AssetComponent.Fulfilment.PROCUREMENT:
                     totals["to_procure"] += 1
+                if sees_costs:
+                    row["price_over_plan"] = _over_plan(component.purchase_order_item, component.quantity)
                 # Can this line be covered from stock right now?
                 row["can_use_stock"] = (
                     component.outstanding_quantity > 0

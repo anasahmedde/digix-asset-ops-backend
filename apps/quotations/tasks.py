@@ -67,6 +67,10 @@ def sync_suite_jobs():
         if stage == "closed" and not quotation.suite_closed_at:
             quotation.suite_closed_at = timezone.now()
             quotation.save(update_fields=["suite_closed_at", "updated_at"])
+            # Invoicing in full opens now: Finance gets the draft for whatever is still to invoice.
+            from apps.finance.ledger import draft_rest_invoice
+
+            draft_rest_invoice(quotation)
             if project.status == Project.Status.SALES_CHECK:
                 project.status = Project.Status.COMPLETED
                 project.save(update_fields=["status", "updated_at"])
