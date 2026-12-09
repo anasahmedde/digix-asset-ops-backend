@@ -409,6 +409,7 @@ def totals(rows) -> dict:
     in different currencies are never added together."""
     out = defaultdict(lambda: {
         "total": ZERO, "discount": ZERO, "paid": ZERO, "balance": ZERO, "overdue": ZERO, "open": 0, "overdue_count": 0,
+        "open_work_orders": 0, "open_not_invoiced": 0,
         "aging": {key: ZERO for key, _ in AGING},
     })
     for r in rows:
@@ -419,6 +420,8 @@ def totals(rows) -> dict:
         t["balance"] += r["balance"]
         if r["balance"] > 0:
             t["open"] += 1
+            t["open_work_orders"] += r.get("kind") == "work_order"
+            t["open_not_invoiced"] += bool(r.get("not_invoiced"))
             t["aging"][r["aging"]] += r["balance"]
         if r["overdue_days"] > 0:
             t["overdue"] += r["balance"]

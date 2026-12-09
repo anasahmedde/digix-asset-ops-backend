@@ -111,6 +111,7 @@ def test_a_quotation_is_invoiced_in_parts_and_each_part_is_a_receivable_once_app
     assert sorted((r["number"], r["quote_number"], r["balance"], bool(r.get("not_invoiced"))) for r in data["rows"]) == sorted([
         (inv["invoice_number"], q.quote_number, 3000, False), (q.quote_number, q.quote_number, 7000, True)])
     assert data["uninvoiced"] == {}, "all of it is invoiced, drafts included"
+    assert (data["totals"]["AED"]["open"], data["totals"]["AED"]["open_not_invoiced"]) == (2, 1), "the dashboard card splits them"
 
     seen = finance.get(f"/api/quotations/quotations/{q.id}/").json()["billing"]
     assert (seen["invoiced"], seen["to_invoice"]) == (10000, 0)
@@ -284,6 +285,7 @@ def test_work_orders_are_payables_paid_like_purchase_orders():
     wo.save(update_fields=["status"])
     row = next(r for r in finance.get("/api/finance/payables/").json()["rows"] if r["id"] == str(wo.pk))
     assert (row["kind"], row["number"], row["party"], row["balance"]) == ("work_order", wo.wo_number, vendor.name, 5000)
+    assert finance.get("/api/finance/payables/").json()["totals"]["PKR"]["open_work_orders"] == 1, "the dashboard card counts it"
 
     pay = {"work_order": str(wo.pk), "amount": "2000", "payment_date": str(timezone.localdate()), "method": "bank_transfer"}
     assert finance.post("/api/finance/payments/", pay, format="json").status_code == 201
